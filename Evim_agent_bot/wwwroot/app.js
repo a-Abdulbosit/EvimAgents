@@ -130,7 +130,7 @@ function formatDate(iso) {
 function formatDateTime(iso) {
     if (!iso) return ""
     const d = new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z")
-    return d.toLocaleString(state.lang === "uz" ? "uz-UZ" : "ru-RU", {
+    return d.toLocaleString("ru-RU", {
         day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Tashkent",
     })
 }
@@ -402,7 +402,8 @@ function updateMapPill() {
 
 function renderLegend() {
     $("mapLegend").innerHTML = ["overdue", "today", "planned", "inactive"]
-        .map((s) => `<span><i class="dot ${s}"></i>${esc(t("legend_" + s))}</span>`).join("")
+        .map((s) => `<span><i class="dot ${s}"></i>${esc(t("legend_" + s))}</span>`).join("") +
+        `<span class="muted">${esc(t("legend_cluster"))}</span>`
 }
 
 function shopRow(shop, extra = "") {
@@ -587,6 +588,15 @@ function locateButton(onClick) {
     return { onAdd: () => div, onRemove: () => div.remove() }
 }
 
+// "?" button: shows what the pin colours mean (the legend no longer takes space under the map).
+function legendButton() {
+    const div = document.createElement("div")
+    div.className = "maplibregl-ctrl maplibregl-ctrl-group"
+    div.innerHTML = `<button type="button" class="locate-btn legend-btn" aria-label="?">?</button>`
+    div.firstElementChild.addEventListener("click", () => ($("mapLegend").hidden = !$("mapLegend").hidden))
+    return { onAdd: () => div, onRemove: () => div.remove() }
+}
+
 async function initMap() {
     if (!window.maplibregl) {
         toast(t("map_failed"), true)
@@ -595,6 +605,7 @@ async function initMap() {
     map = newMap("map")
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right")
     map.addControl(locateButton((pos) => map.easeTo({ center: [pos.lng, pos.lat], zoom: Math.max(map.getZoom(), 15), duration: 600 })), "top-right")
+    map.addControl(legendButton(), "top-right")
     map.on("load", async () => {
         await addPinImages(map)
         map.addSource("shops", {
@@ -658,7 +669,7 @@ async function initMap() {
             map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"))
             map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""))
         }
-        updateMap(true)
+        updateMap("first")
         updateMyPlacemark()
     })
 }
@@ -679,11 +690,24 @@ function updateMap(fit = false) {
             properties: { id: s.id, st: visitState(s), name: s.name },
         })),
     })
-    if (fit && shops.length) {
-        const b = new maplibregl.LngLatBounds()
-        shops.forEach((s) => b.extend([s.longitude, s.latitude]))
-        map.fitBounds(b, { padding: 50, maxZoom: 15, duration: 0 })
-    }
+    if (fit && shops.length) fitNear(shops, fit === "first")
+}
+
+// Show the matching shops near you, not the whole country: if some are already on screen, stay;
+// otherwise zoom to the ~15 nearest to you (or to the middle of the map).
+function fitNear(shops, first) {
+    const view = map.getBounds()
+    if (!first && shops.some((s) => view.contains([s.longitude, s.latitude]))) return
+    const c = state.myPos || { lat: map.getCenter().lat, lng: map.getCenter().lng }
+    const near = shops
+        .map((s) => ({ s, d: distanceM(c.lat, c.lng, s.latitude, s.longitude) }))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 15)
+        .map((x) => x.s)
+    const b = new maplibregl.LngLatBounds()
+    near.forEach((s) => b.extend([s.longitude, s.latitude]))
+    if (state.myPos && near.length < 3) b.extend([state.myPos.lng, state.myPos.lat])
+    map.fitBounds(b, { padding: 60, maxZoom: 15, duration: first ? 0 : 500 })
 }
 
 function updateMyPlacemark() {
@@ -735,9 +759,15 @@ function runSheetClosers() {
     for (const fn of [...sheetClosers]) fn()
 }
 
+function autoGrow(el) {
+    el.style.height = "auto"
+    el.style.height = Math.min(el.scrollHeight + 2, 320) + "px"
+}
+
 function openSheet(html) {
     runSheetClosers()
     $("sheetBody").innerHTML = html
+    $("sheetBody").querySelectorAll("textarea").forEach(autoGrow)
     $("sheet").hidden = false
     $("sheetBackdrop").hidden = false
     $("sheet").scrollTop = 0
@@ -745,6 +775,7 @@ function openSheet(html) {
 }
 
 function closeSheet() {
+    if (cameraCancel) return cameraCancel() // Back closes the camera first
     runSheetClosers()
     $("sheet").hidden = true
     $("sheetBackdrop").hidden = true
@@ -823,17 +854,75 @@ function renderShopSheet() {
     if (state.me.role === "manager") showPreviousPlace(shop)
 }
 
-// Step 1 of a visit: open the camera at once (must run inside the tap, before any await).
-function startCheckIn() {
-    const input = $("visitCamera")
-    input.value = ""
-    input.click()
+// ---------------------------------------------------------------- in-app camera
+// Telegram on Android ignores the "camera" hint of a file field and shows its gallery, so we
+// open the camera ourselves. If the phone does not allow it, we fall back to the file field.
+
+let cameraCancel = null
+
+function pickFile(capture) {
+    return new Promise((resolve) => {
+        const input = document.createElement("input")
+        input.type = "file"
+        input.accept = "image/*"
+        if (capture) input.setAttribute("capture", "environment")
+        input.addEventListener("change", () => resolve(input.files[0] || null))
+        input.click()
+    })
 }
 
-function onVisitPhoto(event) {
-    const file = event.target.files[0]
-    if (!file || !currentShop) return
-    state.visitPhoto = file
+async function takePhoto() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return pickFile(true)
+    let stream
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+            audio: false,
+        })
+    } catch {
+        toast(t("camera_denied"), true)
+        return pickFile(true)
+    }
+    const el = $("camera")
+    const video = $("cameraVideo")
+    video.srcObject = stream
+    el.hidden = false
+    if (tg) tg.BackButton.show()
+    await video.play().catch(() => {})
+
+    return new Promise((resolve) => {
+        const stop = (result) => {
+            stream.getTracks().forEach((tr) => tr.stop())
+            video.srcObject = null
+            el.hidden = true
+            cameraCancel = null
+            $("cameraShot").onclick = null
+            $("cameraClose").onclick = null
+            if (tg && $("sheet").hidden) tg.BackButton.hide()
+            resolve(result)
+        }
+        cameraCancel = () => stop(null)
+        $("cameraClose").onclick = () => stop(null)
+        $("cameraShot").onclick = () => {
+            const w = video.videoWidth, h = video.videoHeight
+            if (!w || !h) return
+            const scale = Math.min(1, 1600 / Math.max(w, h))
+            const canvas = document.createElement("canvas")
+            canvas.width = Math.round(w * scale)
+            canvas.height = Math.round(h * scale)
+            canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height)
+            haptic("success")
+            canvas.toBlob((blob) => stop(blob), "image/jpeg", 0.85)
+        }
+    })
+}
+
+// Step 1 of a visit: take the photo on the spot.
+async function startCheckIn() {
+    const shop = currentShop
+    const photo = await takePhoto()
+    if (!photo || currentShop !== shop) return
+    state.visitPhoto = photo
     renderCheckInForm()
 }
 
@@ -904,7 +993,10 @@ async function renderEditShopForm() {
                 ${[0, 1, 2].map((s) => `<option value="${s}" ${s === shop.status ? "selected" : ""}>${esc(t("status_" + s))}</option>`).join("")}
             </select></label>
             <label><span>${esc(t("notes"))}</span><textarea name="notes" rows="3" maxlength="2000">${esc(shop.notes || "")}</textarea></label>
-            <label><span>${esc(t("visit_every"))}</span><input name="visitEveryDays" type="number" min="1" max="365" value="${shop.visitEveryDays}"></label>
+            <label><span>${esc(t("visit_every"))}</span><select name="visitEveryDays">
+                ${[...new Set([7, 14, 21, 30, 60, shop.visitEveryDays])].sort((a, b) => a - b).map((n) =>
+                    `<option value="${n}" ${n === shop.visitEveryDays ? "selected" : ""}>${esc(t("every_days", { n }))}</option>`).join("")}
+            </select></label>
             <label><span>${esc(t("next_visit_date"))}</span><input name="nextVisitOn" type="date" value="${shop.nextVisitOn || ""}"></label>
             <button class="btn block" type="button" id="changePlaceBtn">${IC.pin}${esc(t("change_place"))}</button>
             <button class="btn primary block" type="submit">${esc(t("save"))}</button>
@@ -1184,6 +1276,7 @@ function bindEvents() {
         state.mapFilter = c.dataset.filter
         renderChips()
         updateMap(true)
+        $("mapLegend").hidden = true
     })
     $("shopFilters").addEventListener("click", (e) => {
         const c = e.target.closest("[data-filter]")
@@ -1216,13 +1309,20 @@ function bindEvents() {
         if (row) openShop(Number(row.dataset.shop))
     })
     $("sheetBody").addEventListener("click", onSheetClick)
+    // Text boxes grow with their text instead of showing a resize handle.
+    document.addEventListener("input", (e) => {
+        if (e.target.tagName === "TEXTAREA") autoGrow(e.target)
+    })
     $("sheetClose").addEventListener("click", closeSheet)
     $("sheetBackdrop").addEventListener("click", closeSheet)
     if (tg) tg.BackButton.onClick(closeSheet)
     $("addForm").addEventListener("submit", submitAddForm)
     document.querySelectorAll("[data-photo-input]").forEach((input) =>
         input.addEventListener("change", (e) => e.target.files[0] && setAddPhoto(e.target.files[0])))
-    $("visitCamera").addEventListener("change", onVisitPhoto)
+    $("addCameraBtn").addEventListener("click", async () => {
+        const photo = await takePhoto()
+        if (photo) setAddPhoto(photo)
+    })
     $("summary").addEventListener("click", (e) => {
         const c = e.target.closest("[data-sum-filter]")
         if (!c) return

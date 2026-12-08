@@ -115,6 +115,8 @@ window.I18N = {
         delete_many_confirm: "Удалить {n} магазин(ов) вместе с историей? Это нельзя отменить.",
         deleted_n: "Удалено: {n}",
         map_failed: "Карта не загрузилась",
+        camera_denied: "Нет доступа к камере. Разрешите камеру для Telegram в настройках телефона.",
+        legend_cluster: "Кружок с числом: несколько магазинов рядом, цвет по самому срочному. Нажмите, чтобы приблизить.",
         err_location_access: "Разрешите доступ к геолокации в настройках Telegram",
     },
     uz: {
@@ -232,6 +234,8 @@ window.I18N = {
         delete_many_confirm: "{n} ta do'kon tarixi bilan o'chirilsinmi? Buni qaytarib bo'lmaydi.",
         deleted_n: "O'chirildi: {n}",
         map_failed: "Xarita yuklanmadi",
+        camera_denied: "Kameraga ruxsat yo'q. Telefon sozlamalarida Telegram uchun kamerani yoqing.",
+        legend_cluster: "Raqamli doira: yaqin turgan bir nechta do'kon, rangi eng shoshilinchiga qarab. Kattalashtirish uchun bosing.",
         err_location_access: "Telegram sozlamalarida joylashuvga ruxsat bering",
     },
 }

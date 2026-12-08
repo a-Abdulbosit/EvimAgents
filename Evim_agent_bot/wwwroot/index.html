@@ -37,8 +37,8 @@
                 <div class="map-wrap">
                     <div id="map"></div>
                     <div class="map-pill" id="mapPill" hidden></div>
+                    <div class="legend" id="mapLegend" hidden></div>
                 </div>
-                <div class="legend" id="mapLegend"></div>
             </section>
 
             <!-- Today's route -->
@@ -99,9 +99,9 @@
                         <span class="label" data-i18n="shop_photo"></span>
                         <img class="photo-preview" id="addPhotoPreview" alt="" hidden>
                         <div class="photo-buttons">
-                            <label class="btn"><input type="file" accept="image/*" capture="environment" data-photo-input hidden>
+                            <button type="button" class="btn" id="addCameraBtn">
                                 <svg class="ic" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
-                                <span data-i18n="take_photo"></span></label>
+                                <span data-i18n="take_photo"></span></button>
                             <label class="btn"><input type="file" accept="image/*" data-photo-input hidden>
                                 <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
                                 <span data-i18n="from_gallery"></span></label>
@@ -147,8 +147,15 @@
 
     <div class="toast" id="toast" hidden></div>
 
-    <!-- "Отметить визит" opens the camera straight away -->
-    <input type="file" id="visitCamera" accept="image/*" capture="environment" hidden>
+    <!-- In-app camera (visits, shop photos) -->
+    <div class="camera" id="camera" hidden>
+        <video id="cameraVideo" autoplay playsinline muted></video>
+        <div class="camera-bar">
+            <button type="button" class="camera-close" id="cameraClose" aria-label="Close">×</button>
+            <button type="button" class="camera-shot" id="cameraShot" aria-label="Photo"></button>
+            <span class="camera-spacer"></span>
+        </div>
+    </div>
 
     <script src="lib/maplibre-gl.js?v=5.24.1"></script>
     <script src="i18n.js"></script>
