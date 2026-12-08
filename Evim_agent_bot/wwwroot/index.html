@@ -116,7 +116,11 @@
             <section class="view" id="view-admin" hidden>
                 <h2 data-i18n="admin_stats"></h2>
                 <div class="table-wrap"><table class="table" id="statsTable"></table></div>
-                <h2 data-i18n="admin_agents"></h2>
+                <div class="section-head"><h2 data-i18n="zones_title"></h2>
+                    <button type="button" class="btn small primary" id="addZoneBtn" data-i18n="zone_new"></button></div>
+                <div class="muted zones-hint" data-i18n="zones_hint"></div>
+                <div class="list" id="zoneList"></div>
+                <h2 class="spaced" data-i18n="admin_agents"></h2>
                 <form id="agentForm" class="form inline-form">
                     <input name="telegramId" type="number" required data-i18n-placeholder="telegram_id">
                     <input name="name" maxlength="100" data-i18n-placeholder="name">

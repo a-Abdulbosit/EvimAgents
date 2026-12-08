@@ -21,6 +21,7 @@ const state = {
     addPos: null, // place picked on the map for a new shop
     selecting: false, // manager: choosing shops to delete
     selected: new Set(),
+    zones: [], // day zones: { id, name, weekday, polygon: [[lng, lat], ...] }
 }
 
 // Small line icons (stroke uses currentColor).
@@ -480,9 +481,12 @@ async function renderToday() {
     const qs = pos ? `?lat=${pos.lat}&lng=${pos.lng}` : ""
     try {
         const data = await api("GET", "/api/route/today" + qs)
-        $("todaySubtitle").textContent = data.shops.length
-            ? t("today_count_of", { n: data.shops.length, total: data.totalDue }) + (pos ? "" : " · " + t("no_gps"))
-            : ""
+        const zoneText = data.zones && data.zones.length ? t("today_zone", { names: data.zones.join(", ") }) + " · " : ""
+        $("todaySubtitle").textContent = zoneText + (data.shops.length
+            ? (data.zones && data.zones.length
+                ? t("today_count", { n: data.totalDue })
+                : t("today_count_of", { n: data.shops.length, total: data.totalDue })) + (pos ? "" : " · " + t("no_gps"))
+            : "")
         const btn = $("fullRouteBtn")
         btn.hidden = !data.routeUrl
         if (data.routeUrl) btn.href = data.routeUrl
@@ -588,6 +592,161 @@ function locateButton(onClick) {
     return { onAdd: () => div, onRemove: () => div.remove() }
 }
 
+// ---------------------------------------------------------------- day zones
+
+const ZONE_COLORS = { 1: "#3b82f6", 2: "#8b5cf6", 3: "#10b981", 4: "#f59e0b", 5: "#ef4444", 6: "#06b6d4", 7: "#64748b" }
+const zoneColor = (z) => ZONE_COLORS[z.weekday] || "#94a3b8"
+const weekdayName = (d) => (d ? t("wd_" + d) : t("wd_none"))
+
+function zonesGeoJson(zones) {
+    return {
+        type: "FeatureCollection",
+        features: zones.filter((z) => z.polygon.length >= 3).map((z) => ({
+            type: "Feature",
+            geometry: { type: "Polygon", coordinates: [[...z.polygon, z.polygon[0]]] },
+            properties: { id: z.id, color: zoneColor(z), label: `${z.name} · ${weekdayName(z.weekday)}` },
+        })),
+    }
+}
+
+function addZoneLayers(m, before) {
+    m.addSource("zones", { type: "geojson", data: zonesGeoJson(state.zones) })
+    m.addLayer({ id: "zones-fill", type: "fill", source: "zones", paint: { "fill-color": ["get", "color"], "fill-opacity": 0.08 } }, before)
+    m.addLayer({ id: "zones-line", type: "line", source: "zones", paint: { "line-color": ["get", "color"], "line-width": 2, "line-dasharray": [2, 1.5] } }, before)
+    m.addLayer({
+        id: "zones-label", type: "symbol", source: "zones",
+        layout: { "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"], "text-size": 12 },
+        paint: { "text-color": ["get", "color"], "text-halo-color": "#ffffff", "text-halo-width": 1.5 },
+    }, before)
+}
+
+async function loadZones() {
+    state.zones = await api("GET", "/api/zones").catch(() => state.zones)
+    if (map && map.getSource("zones")) map.getSource("zones").setData(zonesGeoJson(state.zones))
+}
+
+function pointInPolygon(lat, lng, poly) {
+    let inside = false
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, yi] = poly[i], [xj, yj] = poly[j]
+        if ((yi > lat) !== (yj > lat) && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside
+    }
+    return inside
+}
+
+function renderZoneList() {
+    $("zoneList").innerHTML = state.zones.length ? state.zones.map((z) => {
+        const inside = state.shops.filter((s) => pointInPolygon(s.latitude, s.longitude, z.polygon))
+        const due = inside.filter((s) => ["overdue", "today"].includes(visitState(s))).length
+        return `<div class="row" data-zone="${z.id}">
+            <span class="avatar" style="background:${zoneColor(z)}">${IC.flag}</span>
+            <div class="row-main">
+                <div class="row-title">${esc(z.name)}</div>
+                <div class="row-sub">${esc(weekdayName(z.weekday))} · ${esc(t("zone_counts", { n: inside.length, due }))}</div>
+            </div>
+            ${IC.edit}
+        </div>`
+    }).join("") : `<div class="empty">${esc(t("zones_empty"))}</div>`
+}
+
+// Draw a zone: tap the map to add corners; name it and pick the weekday.
+function openZoneEditor(zone) {
+    const points = zone ? zone.polygon.map((p) => [...p]) : []
+    openSheet(`
+        <h2>${esc(zone ? zone.name : t("zone_new"))}</h2>
+        <form class="form" id="zoneForm">
+            <label><span>${esc(t("name"))}</span><input name="name" required maxlength="100" value="${esc(zone ? zone.name : "")}" placeholder="${esc(t("zone_name_hint"))}"></label>
+            <label><span>${esc(t("zone_day"))}</span><select name="weekday">
+                ${["", 1, 2, 3, 4, 5, 6, 7].map((d) => `<option value="${d}" ${zone && (zone.weekday || "") === d ? "selected" : ""}>${esc(weekdayName(d))}</option>`).join("")}
+            </select></label>
+            <div class="muted">${esc(t("zone_draw_hint"))}</div>
+            <div class="pick-wrap"><div id="zoneMap"></div></div>
+            <div class="actions">
+                <button class="btn" type="button" id="zoneUndo">${esc(t("zone_undo"))}</button>
+                <button class="btn" type="button" id="zoneClear">${esc(t("zone_clear"))}</button>
+            </div>
+            <button class="btn primary block big" type="submit">${IC.check}${esc(t("save"))}</button>
+            ${zone ? `<button class="btn danger block" type="button" id="zoneDelete">${IC.trash}${esc(t("delete"))}</button>` : ""}
+        </form>`)
+
+    const center = points.length ? points[0] : state.myPos ? [state.myPos.lng, state.myPos.lat] : TASHKENT
+    const zm = newMap("zoneMap", { center, zoom: points.length ? 12 : 11 })
+    zm.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right")
+    const draw = () => {
+        if (!zm.getSource("draft")) return
+        const ring = points.length >= 3 ? [[...points, points[0]]] : []
+        zm.getSource("draft").setData({
+            type: "FeatureCollection",
+            features: [
+                ...(ring.length ? [{ type: "Feature", geometry: { type: "Polygon", coordinates: ring }, properties: {} }] : []),
+                ...(points.length >= 2 ? [{ type: "Feature", geometry: { type: "LineString", coordinates: points.length >= 3 ? [...points, points[0]] : points }, properties: {} }] : []),
+                ...points.map((p) => ({ type: "Feature", geometry: { type: "Point", coordinates: p }, properties: {} })),
+            ],
+        })
+    }
+    zm.on("load", () => {
+        // other zones and all shops, so the manager sees what falls inside
+        addZoneLayers(zm)
+        zm.getSource("zones").setData(zonesGeoJson(state.zones.filter((z) => !zone || z.id !== zone.id)))
+        zm.addSource("shops", { type: "geojson", data: { type: "FeatureCollection", features: state.shops.map((s) => ({
+            type: "Feature", geometry: { type: "Point", coordinates: [s.longitude, s.latitude] }, properties: { color: STATE_COLORS[visitState(s)] } })) } })
+        zm.addLayer({ id: "shops", type: "circle", source: "shops", paint: { "circle-radius": 4, "circle-color": ["get", "color"], "circle-stroke-width": 1, "circle-stroke-color": "#fff" } })
+        zm.addSource("draft", { type: "geojson", data: { type: "FeatureCollection", features: [] } })
+        zm.addLayer({ id: "draft-fill", type: "fill", source: "draft", filter: ["==", "$type", "Polygon"], paint: { "fill-color": "#2563eb", "fill-opacity": 0.15 } })
+        zm.addLayer({ id: "draft-line", type: "line", source: "draft", filter: ["==", "$type", "LineString"], paint: { "line-color": "#2563eb", "line-width": 2.5 } })
+        zm.addLayer({ id: "draft-pts", type: "circle", source: "draft", filter: ["==", "$type", "Point"], paint: { "circle-radius": 6, "circle-color": "#fff", "circle-stroke-width": 3, "circle-stroke-color": "#2563eb" } })
+        draw()
+        if (points.length) {
+            const b = new maplibregl.LngLatBounds()
+            points.forEach((p) => b.extend(p))
+            zm.fitBounds(b, { padding: 30, duration: 0 })
+        }
+    })
+    zm.on("click", (e) => {
+        points.push([e.lngLat.lng, e.lngLat.lat])
+        haptic("success")
+        draw()
+    })
+    const cleanup = () => {
+        sheetClosers.delete(cleanup)
+        zm.remove()
+    }
+    sheetClosers.add(cleanup)
+
+    $("zoneUndo").addEventListener("click", () => { points.pop(); draw() })
+    $("zoneClear").addEventListener("click", () => { points.length = 0; draw() })
+    $("zoneForm").addEventListener("submit", async (event) => {
+        event.preventDefault()
+        if (points.length < 3) return toast(t("err_polygon"), true)
+        const f = event.target
+        const body = { name: f.name.value, weekday: f.weekday.value ? Number(f.weekday.value) : null, polygon: points }
+        try {
+            if (zone) await api("PUT", `/api/admin/zones/${zone.id}`, body)
+            else await api("POST", "/api/admin/zones", body)
+            haptic()
+            toast(t("saved"))
+            closeSheet()
+            await loadZones()
+            renderZoneList()
+        } catch (e) {
+            toast(e.message, true)
+        }
+    })
+    if (zone) {
+        $("zoneDelete").addEventListener("click", async () => {
+            if (!(await confirmAsync(t("zone_delete_confirm", { name: zone.name })))) return
+            try {
+                await api("DELETE", `/api/admin/zones/${zone.id}`)
+                closeSheet()
+                await loadZones()
+                renderZoneList()
+            } catch (e) {
+                toast(e.message, true)
+            }
+        })
+    }
+}
+
 // "?" button: shows what the pin colours mean (the legend no longer takes space under the map).
 function legendButton() {
     const div = document.createElement("div")
@@ -655,6 +814,7 @@ async function initMap() {
             },
             paint: { "text-color": "#1f2937", "text-halo-color": "#ffffff", "text-halo-width": 1.5 },
         })
+        addZoneLayers(map, "clusters")
         map.addSource("me", { type: "geojson", data: { type: "FeatureCollection", features: [] } })
         map.addLayer({ id: "me-halo", type: "circle", source: "me", paint: { "circle-radius": 16, "circle-color": "#1e88e5", "circle-opacity": 0.18 } })
         map.addLayer({ id: "me", type: "circle", source: "me", paint: { "circle-radius": 7, "circle-color": "#1e88e5", "circle-stroke-width": 3, "circle-stroke-color": "#ffffff" } })
@@ -1213,8 +1373,9 @@ function setAddPhoto(file) {
 async function renderAdmin() {
     if (state.me.role !== "manager") return
     try {
-        const [stats, agents] = await Promise.all([api("GET", "/api/admin/stats"), api("GET", "/api/admin/agents")])
+        const [stats, agents] = await Promise.all([api("GET", "/api/admin/stats"), api("GET", "/api/admin/agents"), loadZones()])
         state.agents = agents
+        renderZoneList()
         $("statsTable").innerHTML = `
             <tr><th>${esc(t("stats_agent"))}</th><th>${esc(t("stats_today"))}</th><th>${esc(t("stats_week"))}</th>
                 <th>${esc(t("stats_found"))}</th><th>${esc(t("stats_found_week"))}</th></tr>
@@ -1319,6 +1480,11 @@ function bindEvents() {
     $("addForm").addEventListener("submit", submitAddForm)
     document.querySelectorAll("[data-photo-input]").forEach((input) =>
         input.addEventListener("change", (e) => e.target.files[0] && setAddPhoto(e.target.files[0])))
+    $("addZoneBtn").addEventListener("click", () => openZoneEditor(null))
+    $("zoneList").addEventListener("click", (e) => {
+        const row = e.target.closest("[data-zone]")
+        if (row) openZoneEditor(state.zones.find((z) => z.id === Number(row.dataset.zone)))
+    })
     $("addCameraBtn").addEventListener("click", async () => {
         const photo = await takePhoto()
         if (photo) setAddPhoto(photo)
@@ -1378,6 +1544,7 @@ async function start() {
     showView("map")
     watchPosition()
     await loadShops().catch((e) => toast(e.message, true))
+    await loadZones()
     initMap()
     renderCurrentView()
 }

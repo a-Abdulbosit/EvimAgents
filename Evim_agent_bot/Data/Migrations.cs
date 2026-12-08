@@ -133,6 +133,16 @@ public static class Migrations
             FROM market_locations m
             LEFT JOIN shops s ON s.id = m.id
             WHERE m.created_at AT TIME ZONE 'UTC' <= (SELECT applied_at FROM schema_migrations WHERE version = 3);"),
+
+        // Day zones: a manager draws an area on the map and gives it a weekday (1 = Monday ... 7 = Sunday).
+        // On that day "Today" lists the due shops inside the zone.
+        (7, "day zones", @"
+            CREATE TABLE zones (
+                id         BIGSERIAL PRIMARY KEY,
+                name       TEXT    NOT NULL,
+                weekday    INTEGER NULL CHECK (weekday BETWEEN 1 AND 7),
+                polygon    JSONB   NOT NULL,   -- [[lng, lat], ...]
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now());"),
     };
 
     public static async Task RunAsync(NpgsqlDataSource db, ILogger log, CancellationToken ct = default)

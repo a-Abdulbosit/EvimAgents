@@ -8,6 +8,18 @@ public static class Geo
     /// <summary>Tashkent city and the ring road area. For now day routes only cover Tashkent.</summary>
     public static bool InTashkent(double lat, double lng) => lat is >= 41.17 and <= 41.45 && lng is >= 69.10 and <= 69.50;
 
+    /// <summary>Is the point inside the polygon ([lng, lat] points)? Ray casting.</summary>
+    public static bool InPolygon(double lat, double lng, double[][] polygon)
+    {
+        var inside = false;
+        for (int i = 0, j = polygon.Length - 1; i < polygon.Length; j = i++)
+        {
+            double xi = polygon[i][0], yi = polygon[i][1], xj = polygon[j][0], yj = polygon[j][1];
+            if ((yi > lat) != (yj > lat) && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
+        }
+        return inside;
+    }
+
     /// <summary>Distance in meters between two points.</summary>
     public static double DistanceM(double lat1, double lng1, double lat2, double lng2)
     {

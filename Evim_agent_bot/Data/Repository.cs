@@ -448,6 +448,39 @@ public sealed class Repository
         return await cmd.ExecuteScalarAsync(ct) as byte[];
     }
 
+    // ---------------------------------------------------------------- day zones
+
+    public async Task<List<Zone>> ListZonesAsync(CancellationToken ct = default)
+    {
+        var list = new List<Zone>();
+        await using var cmd = _db.CreateCommand("SELECT id, name, weekday, polygon::text FROM zones ORDER BY coalesce(weekday, 8), name");
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+            list.Add(new Zone(r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetInt32(2),
+                System.Text.Json.JsonSerializer.Deserialize<double[][]>(r.GetString(3))!));
+        return list;
+    }
+
+    /// <returns>The zone id, or null when updating a zone that does not exist.</returns>
+    public async Task<long?> SaveZoneAsync(long? id, string name, int? weekday, double[][] polygon, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand(id is null
+            ? "INSERT INTO zones (name, weekday, polygon) VALUES (@name, @day, @poly::jsonb) RETURNING id"
+            : "UPDATE zones SET name = @name, weekday = @day, polygon = @poly::jsonb WHERE id = @id RETURNING id");
+        cmd.Parameters.AddWithValue("name", name);
+        cmd.Parameters.Add(new NpgsqlParameter("day", NpgsqlTypes.NpgsqlDbType.Integer) { Value = Db(weekday) });
+        cmd.Parameters.AddWithValue("poly", System.Text.Json.JsonSerializer.Serialize(polygon));
+        if (id is not null) cmd.Parameters.AddWithValue("id", id.Value);
+        return await cmd.ExecuteScalarAsync(ct) is long newId ? newId : null;
+    }
+
+    public async Task<bool> DeleteZoneAsync(long id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("DELETE FROM zones WHERE id = @id");
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
     // ---------------------------------------------------------------- old app (market_locations)
 
     /// <summary>

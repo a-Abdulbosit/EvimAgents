@@ -97,4 +97,9 @@ public sealed record LanguageRequest(string? Language);
 
 public sealed record DeleteShopsRequest(long[]? Ids);
 
+/// <summary>An area of the city visited on one weekday. Polygon points are [lng, lat].</summary>
+public sealed record Zone(long Id, string Name, int? Weekday, double[][] Polygon);
+
+public sealed record SaveZoneRequest(string? Name, int? Weekday, double[][]? Polygon);
+
 public sealed record PreviousLocation(double Latitude, double Longitude, DateTime ChangedAt, string Source);

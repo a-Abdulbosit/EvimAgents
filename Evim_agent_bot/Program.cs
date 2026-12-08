@@ -265,10 +265,15 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
 // Today's route: shops due today or overdue, in a short driving order from where the agent is now.
 api.MapGet("/route/today", async (double? lat, double? lng, ClaimsPrincipal user, Repository repo, HttpContext http) =>
 {
-    // A day's work: due shops in Tashkent only, at most 15, the ones nearest to the agent.
-    const int perDay = 15;
+    // A day's work. If zones are set for today's weekday: the due shops inside them.
+    // Otherwise: due shops in Tashkent, at most 15, the ones nearest to the agent.
+    var isoToday = (int)Repository.TodayInTashkent.DayOfWeek is 0 ? 7 : (int)Repository.TodayInTashkent.DayOfWeek;
+    var todayZones = (await repo.ListZonesAsync(http.RequestAborted)).Where(z => z.Weekday == isoToday).ToList();
+    var perDay = todayZones.Count > 0 ? 30 : 15;
     var due = (await repo.ListDueShopsAsync(http.RequestAborted))
-        .Where(s => Geo.InTashkent(s.Latitude, s.Longitude))
+        .Where(s => todayZones.Count > 0
+            ? todayZones.Any(z => Geo.InPolygon(s.Latitude, s.Longitude, z.Polygon))
+            : Geo.InTashkent(s.Latitude, s.Longitude))
         .ToList();
 
     List<ShopSummary> ordered;
@@ -284,8 +289,17 @@ api.MapGet("/route/today", async (double? lat, double? lng, ClaimsPrincipal user
         ordered = due.OrderBy(s => s.NextVisitOn ?? DateOnly.MinValue).Take(perDay).ToList();
     }
 
-    return Results.Ok(new { today = Repository.TodayInTashkent, shops = ForViewer(ordered, user), totalDue = due.Count, routeUrl });
+    return Results.Ok(new
+    {
+        today = Repository.TodayInTashkent,
+        shops = ForViewer(ordered, user),
+        totalDue = due.Count,
+        zones = todayZones.Select(z => z.Name),
+        routeUrl,
+    });
 });
+
+api.MapGet("/zones", async (Repository repo, HttpContext http) => Results.Ok(await repo.ListZonesAsync(http.RequestAborted)));
 
 api.MapPost("/photos", async (IFormFile file, Repository repo, HttpContext http) =>
 {
@@ -340,6 +354,11 @@ admin.MapPost("/shops/delete", async (DeleteShopsRequest req, Repository repo, H
 
 // Where the shop stood before its last move: the last logged move, or for old shops the place
 // saved by the old bot. Lets a manager undo a move made by mistake.
+admin.MapPost("/zones", (SaveZoneRequest req, Repository repo, HttpContext http) => SaveZone(null, req, repo, http));
+admin.MapPut("/zones/{id:long}", (long id, SaveZoneRequest req, Repository repo, HttpContext http) => SaveZone(id, req, repo, http));
+admin.MapDelete("/zones/{id:long}", async (long id, Repository repo, HttpContext http) =>
+    await repo.DeleteZoneAsync(id, http.RequestAborted) ? Results.Ok() : Results.NotFound());
+
 admin.MapGet("/shops/{id:long}/previous-location", async (long id, Repository repo, HttpContext http) =>
     await repo.GetPreviousLocationAsync(id, http.RequestAborted) is { } loc ? Results.Ok(loc) : Results.NoContent());
 
@@ -362,6 +381,16 @@ static object MeResponse(long? id, string name, string role, string language) =>
     new { id, name, role, language };
 
 static IResult Error(string code) => Results.BadRequest(new { error = code });
+
+static async Task<IResult> SaveZone(long? id, SaveZoneRequest req, Repository repo, HttpContext http)
+{
+    if (req.Name is not { } name || name.Trim().Length is < 1 or > 100) return Error("name");
+    if (req.Weekday is < 1 or > 7) return Error("weekday");
+    if (req.Polygon is not { Length: >= 3 and <= 200 } poly || poly.Any(p => p is not { Length: 2 } || !ValidCoords(p[1], p[0])))
+        return Error("polygon");
+    var saved = await repo.SaveZoneAsync(id, name.Trim(), req.Weekday, poly, http.RequestAborted);
+    return saved is null ? Results.NotFound() : Results.Ok(new { id = saved });
+}
 
 static bool ValidCoords(double lat, double lng) => lat is >= -90 and <= 90 && lng is >= -180 and <= 180 && !(lat == 0 && lng == 0);
 
