@@ -265,21 +265,26 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
 // Today's route: shops due today or overdue, in a short driving order from where the agent is now.
 api.MapGet("/route/today", async (double? lat, double? lng, ClaimsPrincipal user, Repository repo, HttpContext http) =>
 {
-    var due = await repo.ListDueShopsAsync(http.RequestAborted);
+    // A day's work: due shops in Tashkent only, at most 15, the ones nearest to the agent.
+    const int perDay = 15;
+    var due = (await repo.ListDueShopsAsync(http.RequestAborted))
+        .Where(s => Geo.InTashkent(s.Latitude, s.Longitude))
+        .ToList();
 
-    List<ShopSummary> ordered = due;
+    List<ShopSummary> ordered;
     string? routeUrl = null;
     if (lat is { } la && lng is { } ln && ValidCoords(la, ln))
     {
-        ordered = Geo.NearestNeighbourOrder(due, la, ln);
+        var nearest = due.OrderBy(s => Geo.DistanceM(la, ln, s.Latitude, s.Longitude)).Take(perDay);
+        ordered = Geo.NearestNeighbourOrder(nearest, la, ln);
         if (ordered.Count > 0) routeUrl = Geo.YandexRouteUrl(la, ln, ordered);
     }
     else
     {
-        ordered = due.OrderBy(s => s.NextVisitOn ?? DateOnly.MinValue).ToList();
+        ordered = due.OrderBy(s => s.NextVisitOn ?? DateOnly.MinValue).Take(perDay).ToList();
     }
 
-    return Results.Ok(new { today = Repository.TodayInTashkent, shops = ForViewer(ordered, user), routeUrl });
+    return Results.Ok(new { today = Repository.TodayInTashkent, shops = ForViewer(ordered, user), totalDue = due.Count, routeUrl });
 });
 
 api.MapPost("/photos", async (IFormFile file, Repository repo, HttpContext http) =>

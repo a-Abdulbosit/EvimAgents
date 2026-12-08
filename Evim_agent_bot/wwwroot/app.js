@@ -481,7 +481,7 @@ async function renderToday() {
     try {
         const data = await api("GET", "/api/route/today" + qs)
         $("todaySubtitle").textContent = data.shops.length
-            ? t("today_count", { n: data.shops.length }) + (pos ? "" : " · " + t("no_gps"))
+            ? t("today_count_of", { n: data.shops.length, total: data.totalDue }) + (pos ? "" : " · " + t("no_gps"))
             : ""
         const btn = $("fullRouteBtn")
         btn.hidden = !data.routeUrl

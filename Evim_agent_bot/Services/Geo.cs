@@ -5,6 +5,9 @@ namespace Evim_agent_bot.Services;
 
 public static class Geo
 {
+    /// <summary>Tashkent city and the ring road area. For now day routes only cover Tashkent.</summary>
+    public static bool InTashkent(double lat, double lng) => lat is >= 41.17 and <= 41.45 && lng is >= 69.10 and <= 69.50;
+
     /// <summary>Distance in meters between two points.</summary>
     public static double DistanceM(double lat1, double lng1, double lat2, double lng2)
     {
