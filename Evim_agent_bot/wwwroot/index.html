@@ -1,129 +1,125 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Каталог партнерских магазинов с картой</title>
-    <script src="https://api-maps.yandex.ru/2.1/?lang=ru_RU" type="text/javascript"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+    <title>Evim Agents</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-    <div class="app-container">
-        <!-- Кнопка переключения -->
-        <button class="panel-toggle" id="panelToggle" onclick="togglePanel()">
-            📊
-        </button>
-        <!-- Выдвижная боковая панель -->
-        <div class="sidebar" id="sidebar">
-            <div class="sidebar-header">
-                <button class="close-panel-btn" onclick="closePanel()">×</button>
-                <h1 class="sidebar-title">Партнерские магазины</h1>
-                <p class="sidebar-subtitle" id="sidebarSubtitle">Загрузка магазинов...</p>
-                <div class="auto-update-indicator">
-                    <div class="update-dot"></div>
-                    <span>Обновление каждую секунду</span>
-                </div>
-                <!-- New: Search Bar Integration in Sidebar -->
-                <div class="sidebar-search-container">
-                    <input type="text" id="sidebarSearchInput" placeholder="Поиск по магазинам..." class="sidebar-search-input">
-                    <div class="sidebar-search-results-list" id="sidebarSearchResultsList">
-                        <!-- Search results will be inserted here -->
-                    </div>
-                </div>
-                <!-- End New: Search Bar Integration -->
-            </div>
-            <div class="sidebar-content">
-                <!-- Состояние загрузки -->
-                <div class="loading-container" id="sidebarLoading">
-                    <div class="spinner"></div>
-                    <p style="font-size: 0.875rem; color: #6b7280;">Загрузка данных магазинов...</p>
-                </div>
-                <!-- Контент -->
-                <div id="sidebarContent" style="display: none;">
-                    <div class="status-overview">
-                        <div class="status-title">Обзор статусов магазинов</div>
-                        <div class="status-items">
-                            <div class="status-item">
-                                <div class="status-label">
-                                    <div class="status-dot active"></div>
-                                    Активные
-                                </div>
-                                <div class="status-count" id="activeCount">0</div>
-                            </div>
-                            <div class="status-item">
-                                <div class="status-label">
-                                    <div class="status-dot pending"></div>
-                                    В ожидании
-                                </div>
-                                <div class="status-count" id="pendingCount">0</div>
-                            </div>
-                            <div class="status-item">
-                                <div class="status-label">
-                                    <div class="status-dot inactive"></div>
-                                    Неактивные
-                                </div>
-                                <div class="status-count" id="inactiveCount">0</div>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="shops-list" id="shopsList">
-                        <!-- Элементы магазинов будут вставлены здесь -->
-                    </div>
-                    <button class="view-all-btn" onclick="openPopup()">
-                        Показать все магазины подробно
-                    </button>
-                </div>
-            </div>
-        </div>
-        <!-- Контейнер карты -->
-        <div class="map-container">
-            <div id="map"></div>
-            <!-- Map Search Panel removed from here -->
-        </div>
-    </div>
-    <!-- Уведомление об обновлении -->
-    <div class="update-notification" id="updateNotification">
-        📊 Данные магазинов обновлены!
-    </div>
-    <!-- Всплывающее окно -->
-    <div class="popup-overlay" id="popupOverlay" onclick="closePopupOnOverlay(event)">
-        <div class="popup-container" onclick="event.stopPropagation()">
-            <div class="popup-header">
-                <div>
-                    <h2 class="popup-title">Все партнерские магазины</h2>
-                    <p class="popup-subtitle" id="popupSubtitle">Найдено 0 магазинов</p>
-                </div>
-                <button class="close-btn" onclick="closePopup()">×</button>
-            </div>
-            <div class="popup-content">
-                <div class="shops-grid" id="shopsGrid">
-                    <!-- Карточки магазинов будут вставлены здесь -->
-                </div>
-            </div>
-            <div class="pagination" id="pagination" style="display: none;">
-                <div class="pagination-info" id="paginationInfo">
-                    с 1 по 6 из 0 магазинов
-                </div>
-                <div class="pagination-controls" id="paginationControls">
-                    <!-- Кнопки пагинации будут вставлены здесь -->
-                </div>
-            </div>
+    <!-- Login screen -->
+    <div class="login" id="login" hidden>
+        <div class="login-box">
+            <h1>Evim Agents</h1>
+            <p id="loginMessage"></p>
+            <form id="passwordForm" hidden>
+                <input type="password" id="passwordInput" autocomplete="current-password" required>
+                <button type="submit" class="btn primary" data-i18n="login"></button>
+            </form>
         </div>
     </div>
 
-    <!-- Added market photo modal for displaying shop photos -->
-    <!--<div class="photo-modal-overlay" id="photoModalOverlay" onclick="closePhotoModal()">
-        <div class="photo-modal-container" onclick="event.stopPropagation()">
-            <div class="photo-modal-header">
-                <h3 class="photo-modal-title" id="photoModalTitle">Фото магазина</h3>
-                <button class="photo-modal-close" onclick="closePhotoModal()">×git </button>
-            </div>
-            <div class="photo-modal-content">
-                <img id="photoModalImage" src="/placeholder.svg" alt="Фото магазина" class="photo-modal-image">
-            </div>
-        </div>
-    </div>-->
+    <div class="app" id="app" hidden>
+        <header class="topbar">
+            <div class="topbar-title" id="topbarTitle"></div>
+            <button class="lang-toggle" id="langToggle" type="button"></button>
+        </header>
 
-    <script src="script.js"></script>
+        <main>
+            <!-- Map -->
+            <section class="view" id="view-map">
+                <div class="chips" id="mapFilters"></div>
+                <div id="map"></div>
+                <div class="legend" id="mapLegend"></div>
+            </section>
+
+            <!-- Today's route -->
+            <section class="view" id="view-today" hidden>
+                <div class="view-head">
+                    <div>
+                        <h2 data-i18n="today_title"></h2>
+                        <div class="muted" id="todaySubtitle"></div>
+                    </div>
+                    <a class="btn primary small" id="fullRouteBtn" target="_blank" rel="noopener" hidden data-i18n="full_route"></a>
+                </div>
+                <div class="list" id="todayList"></div>
+            </section>
+
+            <!-- All shops -->
+            <section class="view" id="view-shops" hidden>
+                <input type="search" class="search" id="shopSearch" data-i18n-placeholder="search">
+                <div class="chips" id="shopFilters"></div>
+                <div class="list" id="shopList"></div>
+            </section>
+
+            <!-- Add shop -->
+            <section class="view" id="view-add" hidden>
+                <h2 data-i18n="add_title"></h2>
+                <form id="addForm" class="form">
+                    <label><span data-i18n="shop_name"></span>
+                        <input name="name" required minlength="2" maxlength="200"></label>
+                    <div class="location-row">
+                        <span id="addLocation" class="muted"></span>
+                        <button type="button" class="btn small" id="addLocateBtn" data-i18n="use_my_location"></button>
+                    </div>
+                    <label><span data-i18n="contact_name"></span>
+                        <input name="contactName" maxlength="100"></label>
+                    <label><span data-i18n="contact_position"></span>
+                        <input name="contactPosition" maxlength="100" data-i18n-placeholder="position_hint"></label>
+                    <label><span data-i18n="phone"></span>
+                        <input name="phone" type="tel" inputmode="tel" placeholder="90 123 45 67"></label>
+                    <label><span data-i18n="address"></span>
+                        <input name="address" maxlength="300"></label>
+                    <label><span data-i18n="notes"></span>
+                        <textarea name="notes" rows="3" maxlength="2000"></textarea></label>
+                    <label><span data-i18n="status"></span>
+                        <select name="status"></select></label>
+                    <label><span data-i18n="visit_every"></span>
+                        <select name="visitEveryDays"></select></label>
+                    <label><span data-i18n="photo"></span>
+                        <input name="photo" type="file" accept="image/*" capture="environment"></label>
+                    <div class="duplicates" id="addDuplicates" hidden></div>
+                    <button type="submit" class="btn primary block" data-i18n="save"></button>
+                </form>
+            </section>
+
+            <!-- Manager -->
+            <section class="view" id="view-admin" hidden>
+                <h2 data-i18n="admin_stats"></h2>
+                <div class="table-wrap"><table class="table" id="statsTable"></table></div>
+                <h2 data-i18n="admin_agents"></h2>
+                <form id="agentForm" class="form inline-form">
+                    <input name="telegramId" type="number" required data-i18n-placeholder="telegram_id">
+                    <input name="name" maxlength="100" data-i18n-placeholder="name">
+                    <input name="phone" type="tel" data-i18n-placeholder="phone">
+                    <select name="role"></select>
+                    <button type="submit" class="btn primary small" data-i18n="add"></button>
+                </form>
+                <div class="list" id="agentList"></div>
+                <button type="button" class="btn block" id="logoutBtn" data-i18n="logout"></button>
+            </section>
+        </main>
+
+        <nav class="tabs" id="tabs">
+            <button data-view="map"><span>🗺️</span><b data-i18n="tab_map"></b></button>
+            <button data-view="today"><span>📅</span><b data-i18n="tab_today"></b></button>
+            <button data-view="shops"><span>🏪</span><b data-i18n="tab_shops"></b></button>
+            <button data-view="add"><span>➕</span><b data-i18n="tab_add"></b></button>
+            <button data-view="admin" id="adminTab" hidden><span>⚙️</span><b data-i18n="tab_admin"></b></button>
+        </nav>
+    </div>
+
+    <!-- Shop card / check-in / forms open in this sheet -->
+    <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+    <div class="sheet" id="sheet" hidden>
+        <button class="sheet-close" id="sheetClose" type="button" aria-label="Close">×</button>
+        <div class="sheet-body" id="sheetBody"></div>
+    </div>
+
+    <div class="toast" id="toast" hidden></div>
+
+    <script src="i18n.js"></script>
+    <script src="app.js"></script>
 </body>
 </html>
