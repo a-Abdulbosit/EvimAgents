@@ -520,3 +520,35 @@ textarea { resize: none; min-height: 84px; overflow-y: auto; }
 h2.spaced { margin-top: 22px; }
 #zoneMap { position: absolute; inset: 0; }
 #zoneList .row > .ic { color: var(--muted); }
+
+/* ---------- priority, filters, offline queue, report ---------- */
+
+.prio { flex: none; display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; margin-right: 6px;
+    border-radius: 6px; font-size: 12px; font-weight: 800; vertical-align: 1px; background: var(--bg2); color: var(--muted); }
+.prio.pA { background: #fee2e2; color: #b91c1c; }
+.prio.pC { background: var(--bg2); color: var(--gray); }
+.card-head .prio { height: 26px; min-width: 26px; font-size: 14px; }
+.filter-row { display: flex; gap: 6px; margin: 8px 0 2px; }
+.filter-row select { flex: 1; min-width: 0; padding: 8px 26px 8px 10px; border-radius: 12px; border: 1px solid var(--border);
+    background-color: var(--bg); color: var(--text); font: inherit; font-size: 13px; font-weight: 600;
+    appearance: none; -webkit-appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+    background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+.filter-row select.on { border-color: var(--accent); color: var(--accent); }
+.filter-btn { position: relative; }
+.filter-btn.on::after { content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+.sheet .filter-group { margin: 12px 0; }
+.sheet .filter-group .label { display: block; margin-bottom: 6px; }
+.top-right { display: flex; align-items: center; gap: 6px; flex: none; }
+.sync-pill { border: none; border-radius: 999px; padding: 6px 10px; font-size: 12px; font-weight: 700;
+    background: #fff7ed; color: #c2410c; }
+.sync-pill.offline { background: #f1f5f9; color: #475569; }
+.flag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; margin: 4px 4px 0 0; }
+.flag.far { background: #fee2e2; color: #b91c1c; }
+.flag.ok { background: #dcfce7; color: #166534; }
+.flag.late { background: #e0e7ff; color: #3730a3; }
+.offline-note { padding: 10px 12px; border-radius: 12px; background: #fff7ed; color: #9a3412; font-size: 13px; margin: 10px 0; }
+.report-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.report-text { white-space: pre-wrap; background: var(--bg); border-radius: 14px; padding: 12px 14px; margin-top: 10px; font-size: 14px; box-shadow: var(--shadow); }
+#view-shops .chip.active { background: var(--accent); color: var(--accent-text); }
+.report-buttons .btn { background: var(--bg) !important; box-shadow: var(--shadow); }

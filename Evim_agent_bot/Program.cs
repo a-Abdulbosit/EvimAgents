@@ -32,6 +32,8 @@ builder.Services.AddSingleton<TelegramBotHandler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TelegramBotHandler>());
 builder.Services.AddHostedService<ReminderService>();
 builder.Services.AddHostedService<LegacySyncService>();
+builder.Services.AddSingleton<ReportService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ReportService>());
 
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase);
 builder.Services.AddProblemDetails();
@@ -208,6 +210,7 @@ api.MapPost("/shops", async (CreateShopRequest req, ClaimsPrincipal user, Reposi
     if (!ValidCoords(req.Latitude, req.Longitude)) return Error("location");
     if (!Enum.IsDefined(typeof(ShopStatus), req.Status)) return Error("status");
     if (req.Contact?.Phone is { Length: > 0 } p && PhoneNumber.NormalizeUz(p) is null) return Error("phone");
+    if (req.Priority is { } prio && !Priorities.All.Contains(prio)) return Error("priority");
 
     if (!req.Force)
     {
@@ -225,6 +228,7 @@ api.MapPut("/shops/{id:long}", async (long id, UpdateShopRequest req, ClaimsPrin
     if (!Enum.IsDefined(typeof(ShopStatus), req.Status)) return Error("status");
     if (req.VisitEveryDays is < 1 or > 365) return Error("visit_every_days");
     if (req.Latitude is { } lat && req.Longitude is { } lng && !ValidCoords(lat, lng)) return Error("location");
+    if (req.Priority is { } prio && !Priorities.All.Contains(prio)) return Error("priority");
 
     return await repo.UpdateShopAsync(id, req, AgentId(user), http.RequestAborted)
         ? Results.Ok()
@@ -247,7 +251,12 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
     if (!VisitOutcomes.All.Contains(outcome)) return Error("outcome");
     if (req.PhotoId is null) return Error("photo_required"); // proof the agent was really there
     if (req.Comment is { Length: > 2000 }) return Error("comment");
-    if (req.NextVisitOn is { } next && (next < Repository.TodayInTashkent || next > Repository.TodayInTashkent.AddDays(365)))
+    // A check-in saved without internet comes later with its real time: accepted for 3 days.
+    // A phone clock running fast must not put a visit in the future.
+    if (req.VisitedAt is { } at && at.ToUniversalTime() < DateTime.UtcNow.AddDays(-3)) return Error("visited_at");
+    if (req.VisitedAt is { } at2 && at2.ToUniversalTime() > DateTime.UtcNow) req = req with { VisitedAt = DateTime.UtcNow };
+    var earliestNext = Repository.TodayInTashkent.AddDays(req.VisitedAt is null ? 0 : -3);
+    if (req.NextVisitOn is { } next && (next < earliestNext || next > Repository.TodayInTashkent.AddDays(365)))
         return Error("next_visit_on");
 
     int? distance = null;
@@ -259,34 +268,31 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
     }
 
     var visitId = await repo.AddVisitAsync(id, AgentId(user), req, outcome, distance, http.RequestAborted);
-    return visitId is null ? Results.NotFound() : Results.Ok(new { id = visitId, distanceM = distance });
+    return visitId is null
+        ? Results.NotFound()
+        : Results.Ok(new { id = visitId, distanceM = distance, far = distance is null or > Repository.FarAwayM });
 });
 
 // Today's route: shops due today or overdue, in a short driving order from where the agent is now.
 api.MapGet("/route/today", async (double? lat, double? lng, ClaimsPrincipal user, Repository repo, HttpContext http) =>
 {
-    // A day's work. If zones are set for today's weekday: the due shops inside them.
+    // A day's work. If zones are set for today's weekday: the due shops inside them (up to 30).
     // Otherwise: due shops in Tashkent, at most 15, the ones nearest to the agent.
-    var isoToday = (int)Repository.TodayInTashkent.DayOfWeek is 0 ? 7 : (int)Repository.TodayInTashkent.DayOfWeek;
-    var todayZones = (await repo.ListZonesAsync(http.RequestAborted)).Where(z => z.Weekday == isoToday).ToList();
+    // Priority A shops count as twice as near, C as further, so important clients come first.
+    var (due, todayZones) = await DayPlan.DueTodayAsync(repo, http.RequestAborted);
     var perDay = todayZones.Count > 0 ? 30 : 15;
-    var due = (await repo.ListDueShopsAsync(http.RequestAborted))
-        .Where(s => todayZones.Count > 0
-            ? todayZones.Any(z => Geo.InPolygon(s.Latitude, s.Longitude, z.Polygon))
-            : Geo.InTashkent(s.Latitude, s.Longitude))
-        .ToList();
 
     List<ShopSummary> ordered;
     string? routeUrl = null;
     if (lat is { } la && lng is { } ln && ValidCoords(la, ln))
     {
-        var nearest = due.OrderBy(s => Geo.DistanceM(la, ln, s.Latitude, s.Longitude)).Take(perDay);
+        var nearest = due.OrderBy(s => Geo.DistanceM(la, ln, s.Latitude, s.Longitude) * DayPlan.PriorityWeight(s.Priority)).Take(perDay);
         ordered = Geo.NearestNeighbourOrder(nearest, la, ln);
         if (ordered.Count > 0) routeUrl = Geo.YandexRouteUrl(la, ln, ordered);
     }
     else
     {
-        ordered = due.OrderBy(s => s.NextVisitOn ?? DateOnly.MinValue).Take(perDay).ToList();
+        ordered = due.OrderBy(s => DayPlan.PriorityRank(s.Priority)).ThenBy(s => s.NextVisitOn ?? DateOnly.MinValue).Take(perDay).ToList();
     }
 
     return Results.Ok(new
@@ -340,6 +346,19 @@ admin.MapPost("/agents", async (SaveAgentRequest req, Repository repo, AccessSer
 
 admin.MapGet("/stats", async (Repository repo, HttpContext http) =>
     Results.Ok(new { today = Repository.TodayInTashkent, agents = await repo.GetAgentStatsAsync(http.RequestAborted) }));
+
+// The evening report: see it now, or have the bot send it to me now.
+admin.MapGet("/report", async (ClaimsPrincipal user, Repository repo, HttpContext http) =>
+{
+    var lang = AgentId(user) is { } id ? (await repo.GetAgentAsync(id, http.RequestAborted))?.Language ?? "ru" : "ru";
+    return Results.Ok(new { text = await ReportService.BuildAsync(repo, Repository.TodayInTashkent, lang, http.RequestAborted) });
+});
+admin.MapPost("/report/send", async (ClaimsPrincipal user, ReportService reports, HttpContext http) =>
+{
+    if (AgentId(user) is not { } id) return Error("telegram_only");
+    var sent = await reports.SendAsync(Repository.TodayInTashkent, id, http.RequestAborted);
+    return sent > 0 ? Results.Ok() : Results.Problem("telegram", statusCode: 502);
+});
 
 admin.MapDelete("/shops/{id:long}", async (long id, Repository repo, HttpContext http) =>
     await repo.DeleteShopAsync(id, http.RequestAborted) ? Results.Ok() : Results.NotFound());

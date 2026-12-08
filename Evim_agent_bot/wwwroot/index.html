@@ -27,7 +27,10 @@
                 <div class="brand-logo">E</div>
                 <div class="topbar-title" id="topbarTitle"></div>
             </div>
-            <button class="lang-toggle" id="langToggle" type="button"></button>
+            <div class="top-right">
+                <button class="sync-pill" id="syncPill" type="button" hidden></button>
+                <button class="lang-toggle" id="langToggle" type="button"></button>
+            </div>
         </header>
 
         <main>
@@ -61,6 +64,7 @@
                     <button type="button" class="btn small" id="selectBtn" data-i18n="select" hidden></button>
                 </div>
                 <div class="chips" id="shopFilters"></div>
+                <div class="filter-row" id="shopFilterRow"></div>
                 <div class="list" id="shopList"></div>
                 <div class="bulk-bar" id="bulkBar" hidden>
                     <button type="button" class="btn" id="bulkCancel" data-i18n="cancel"></button>
@@ -93,6 +97,9 @@
                         <textarea name="notes" rows="3" maxlength="2000"></textarea></label>
                     <label><span data-i18n="status"></span>
                         <select name="status"></select></label>
+                    <label><span data-i18n="priority"></span>
+                        <select name="priority"></select>
+                        <small class="muted" data-i18n="prio_hint"></small></label>
                     <label><span data-i18n="visit_every"></span>
                         <select name="visitEveryDays"></select></label>
                     <div class="photo-pick">
@@ -116,6 +123,13 @@
             <section class="view" id="view-admin" hidden>
                 <h2 data-i18n="admin_stats"></h2>
                 <div class="table-wrap"><table class="table" id="statsTable"></table></div>
+                <div class="section-head"><h2 data-i18n="report_title"></h2></div>
+                <div class="muted zones-hint" data-i18n="report_hint"></div>
+                <div class="report-buttons">
+                    <button type="button" class="btn small" id="reportShowBtn" data-i18n="report_show"></button>
+                    <button type="button" class="btn small" id="reportSendBtn" data-i18n="report_send"></button>
+                </div>
+                <div class="report-text" id="reportText" hidden></div>
                 <div class="section-head"><h2 data-i18n="zones_title"></h2>
                     <button type="button" class="btn small primary" id="addZoneBtn" data-i18n="zone_new"></button></div>
                 <div class="muted zones-hint" data-i18n="zones_hint"></div>

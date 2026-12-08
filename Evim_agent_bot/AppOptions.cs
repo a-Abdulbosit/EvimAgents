@@ -30,6 +30,9 @@ public sealed class AppOptions
     /// <summary>REMINDER_HOUR: hour (Tashkent time, 0-23) for the morning "visits today" message. -1 turns it off. Default 8.</summary>
     public int ReminderHour { get; init; } = 8;
 
+    /// <summary>REPORT_HOUR: hour (Tashkent time, 0-23) for the evening report to managers. -1 turns it off. Default 19.</summary>
+    public int ReportHour { get; init; } = 19;
+
     /// <summary>
     /// PREVIEW_ONLY_FOR: comma separated Telegram ids. When set, this copy of the app is a private preview:
     /// only these people can log in, the bot is left alone (another app answers it) and only these
@@ -62,6 +65,7 @@ public sealed class AppOptions
             ManagerIds = ParseIds(Get("MANAGER_TELEGRAM_IDS")),
             YandexMapsApiKey = Get("YANDEX_MAPS_API_KEY"),
             ReminderHour = int.TryParse(Get("REMINDER_HOUR"), out var h) && h is >= -1 and <= 23 ? h : 8,
+            ReportHour = int.TryParse(Get("REPORT_HOUR"), out var rh) && rh is >= -1 and <= 23 ? rh : 19,
             PreviewOnlyFor = ParseIds(Get("PREVIEW_ONLY_FOR")),
             LegacySync = Get("LEGACY_SYNC") is { } sync ? sync.Equals("true", StringComparison.OrdinalIgnoreCase) : ParseIds(Get("PREVIEW_ONLY_FOR")).Count > 0,
         };

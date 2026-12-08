@@ -38,7 +38,16 @@ public sealed record ShopSummary(
     DateTime? LastVisitAt,
     string? LastComment,
     string? PrimaryPhone,
-    string? PrimaryContactName);
+    string? PrimaryContactName,
+    string Priority = "B");
+
+public static class Priorities
+{
+    public static readonly HashSet<string> All = new() { "A", "B", "C" };
+
+    /// <summary>How often a shop of this priority is visited by default, in days.</summary>
+    public static int DefaultEveryDays(string? p) => p switch { "A" => 7, "C" => 30, _ => 14 };
+}
 
 public sealed record Contact(long Id, long ShopId, string? Name, string? Position, string Phone, bool IsPrimary);
 
@@ -51,11 +60,12 @@ public sealed record Visit(
     int? DistanceM,
     string Outcome,
     string? Comment,
-    string? PhotoUrl);
+    string? PhotoUrl,
+    bool Offline = false);
 
 public sealed record ShopDetails(ShopSummary Shop, IReadOnlyList<Contact> Contacts, IReadOnlyList<Visit> Visits);
 
-public sealed record AgentStats(long TelegramId, string Name, int VisitsToday, int Visits7Days, int ShopsFound, int ShopsFound7Days);
+public sealed record AgentStats(long TelegramId, string Name, int VisitsToday, int Visits7Days, int ShopsFound, int ShopsFound7Days, int FarToday = 0);
 
 // ---------- Requests ----------
 
@@ -71,7 +81,8 @@ public sealed record CreateShopRequest(
     int? VisitEveryDays,
     Guid? PhotoId,
     ContactInput? Contact,
-    bool Force);
+    bool Force,
+    string? Priority = null);
 
 public sealed record UpdateShopRequest(
     string? Name,
@@ -81,15 +92,22 @@ public sealed record UpdateShopRequest(
     int VisitEveryDays,
     DateOnly? NextVisitOn,
     double? Latitude,
-    double? Longitude);
+    double? Longitude,
+    string? Priority = null);
 
+/// <summary>
+/// A check-in. VisitedAt and ClientId are sent by check-ins saved on the phone without internet
+/// and sent later: the visit keeps its real time, and a visit sent twice is saved once.
+/// </summary>
 public sealed record CreateVisitRequest(
     double? Latitude,
     double? Longitude,
     string? Outcome,
     string? Comment,
     Guid? PhotoId,
-    DateOnly? NextVisitOn);
+    DateOnly? NextVisitOn,
+    DateTime? VisitedAt = null,
+    Guid? ClientId = null);
 
 public sealed record SaveAgentRequest(long TelegramId, string? Name, string? Phone, string? Role, bool Active);
 

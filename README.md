@@ -25,6 +25,7 @@ All settings are environment variables. Never put them in code or commit them.
 | `ADMIN_PASSWORD` | optional | Password for managers who open the site in a normal browser. Empty turns password login off |
 | `AGENT_TELEGRAM_IDS` | optional | Comma separated Telegram user ids added as agents at start-up. Managers can also add agents in the app |
 | `REMINDER_HOUR` | optional | Hour (Tashkent time) of the morning reminder. Default 8, `-1` turns it off |
+| `REPORT_HOUR` | optional | Hour (Tashkent time) of the evening report to managers (in preview: to `PREVIEW_ONLY_FOR`). Default 19, `-1` turns it off. If the app sleeps at that hour, the report goes out when it wakes, until 10:00 next morning |
 | `PREVIEW_ONLY_FOR` | optional | Telegram ids. Makes this copy a private preview: only these people can log in, the bot is not touched (another app answers it), and only they get the Mini App button |
 | `LEGACY_SYNC` | optional | `true` copies shops and visits added in the old app (`market_locations`) every 10 minutes. On by default in preview mode |
 

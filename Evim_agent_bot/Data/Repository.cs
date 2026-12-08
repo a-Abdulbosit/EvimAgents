@@ -77,7 +77,7 @@ public sealed class Repository
     private const string ShopSelect = @"
         SELECT s.id, s.name, s.latitude, s.longitude, s.address, s.status, s.notes, s.photo_id,
                s.created_by, a.name, s.created_at, s.visit_every_days, s.next_visit_on, s.last_visit_at, s.last_comment,
-               c.phone, c.name
+               c.phone, c.name, s.priority
         FROM shops s
         LEFT JOIN agents a ON a.telegram_id = s.created_by
         LEFT JOIN LATERAL (
@@ -101,7 +101,8 @@ public sealed class Repository
         LastVisitAt: r.IsDBNull(13) ? null : r.GetDateTime(13),
         LastComment: r.IsDBNull(14) ? null : r.GetString(14),
         PrimaryPhone: r.IsDBNull(15) ? null : r.GetString(15),
-        PrimaryContactName: r.IsDBNull(16) ? null : r.GetString(16));
+        PrimaryContactName: r.IsDBNull(16) ? null : r.GetString(16),
+        Priority: r.GetString(17));
 
     public async Task<List<ShopSummary>> ListShopsAsync(CancellationToken ct = default)
     {
@@ -140,7 +141,8 @@ public sealed class Repository
 
         var visits = new List<Visit>();
         await using (var cmd = _db.CreateCommand(@"
-            SELECT v.id, v.shop_id, v.agent_id, a.name, v.visited_at, v.distance_m, v.outcome, v.comment, v.photo_id
+            SELECT v.id, v.shop_id, v.agent_id, a.name, v.visited_at, v.distance_m, v.outcome, v.comment, v.photo_id,
+                   v.received_at - v.visited_at > interval '10 minutes'
             FROM visits v LEFT JOIN agents a ON a.telegram_id = v.agent_id
             WHERE v.shop_id = @id ORDER BY v.visited_at DESC LIMIT 20"))
         {
@@ -149,7 +151,8 @@ public sealed class Repository
             while (await r.ReadAsync(ct))
                 visits.Add(new Visit(r.GetInt64(0), r.GetInt64(1), r.IsDBNull(2) ? null : r.GetInt64(2),
                     r.IsDBNull(3) ? null : r.GetString(3), r.GetDateTime(4), r.IsDBNull(5) ? null : r.GetInt32(5),
-                    r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7), r.IsDBNull(8) ? null : $"/photos/{r.GetGuid(8)}"));
+                    r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7), r.IsDBNull(8) ? null : $"/photos/{r.GetGuid(8)}",
+                    r.GetBoolean(9)));
         }
 
         return new ShopDetails(shop, contacts, visits);
@@ -183,11 +186,13 @@ public sealed class Repository
 
         long id;
         await using (var cmd = new NpgsqlCommand(@"
-            INSERT INTO shops (name, latitude, longitude, address, status, notes, photo_id, created_by, visit_every_days, next_visit_on)
-            VALUES (@name, @lat, @lng, @address, @status, @notes, @photo, @by, @every, @next)
+            INSERT INTO shops (name, latitude, longitude, address, status, notes, photo_id, created_by, visit_every_days, next_visit_on, priority)
+            VALUES (@name, @lat, @lng, @address, @status, @notes, @photo, @by, @every, @next, @prio)
             RETURNING id", conn, tx))
         {
-            var every = Math.Clamp(req.VisitEveryDays ?? 14, 1, 365);
+            var prio = req.Priority ?? "B";
+            var every = Math.Clamp(req.VisitEveryDays ?? Priorities.DefaultEveryDays(prio), 1, 365);
+            cmd.Parameters.AddWithValue("prio", prio);
             cmd.Parameters.AddWithValue("name", Clean(req.Name, 200)!);
             cmd.Parameters.AddWithValue("lat", req.Latitude);
             cmd.Parameters.AddWithValue("lng", req.Longitude);
@@ -225,7 +230,7 @@ public sealed class Repository
             upd AS (
                 UPDATE shops SET
                     name = @name, address = @address, status = @status, notes = @notes,
-                    visit_every_days = @every, next_visit_on = @next,
+                    visit_every_days = @every, next_visit_on = @next, priority = coalesce(@prio, priority),
                     latitude = coalesce(@lat, latitude), longitude = coalesce(@lng, longitude),
                     updated_at = now()
                 WHERE id = @id
@@ -247,6 +252,7 @@ public sealed class Repository
         cmd.Parameters.Add(new NpgsqlParameter("next", NpgsqlTypes.NpgsqlDbType.Date) { Value = Db(req.NextVisitOn) });
         cmd.Parameters.Add(new NpgsqlParameter("lat", NpgsqlTypes.NpgsqlDbType.Double) { Value = Db(req.Latitude) });
         cmd.Parameters.Add(new NpgsqlParameter("lng", NpgsqlTypes.NpgsqlDbType.Double) { Value = Db(req.Longitude) });
+        cmd.Parameters.Add(new NpgsqlParameter("prio", NpgsqlTypes.NpgsqlDbType.Char) { Value = Db(req.Priority) });
         return (long)(await cmd.ExecuteScalarAsync(ct))! > 0;
     }
 
@@ -362,12 +368,24 @@ public sealed class Repository
             every = e;
         }
 
+        // The same check-in sent again (a phone retrying after a bad connection): keep the first one.
+        if (req.ClientId is { } clientId)
+        {
+            await using var cmd = new NpgsqlCommand("SELECT id FROM visits WHERE client_id = @cid", conn, tx);
+            cmd.Parameters.AddWithValue("cid", clientId);
+            if (await cmd.ExecuteScalarAsync(ct) is long existing) return existing;
+        }
+
+        var visitedAt = req.VisitedAt?.ToUniversalTime() ?? DateTime.UtcNow;
+        var visitDay = DateOnly.FromDateTime(visitedAt.AddHours(5));
         var comment = Clean(req.Comment, 2000);
         long visitId;
         await using (var cmd = new NpgsqlCommand(@"
-            INSERT INTO visits (shop_id, agent_id, latitude, longitude, distance_m, outcome, comment, photo_id)
-            VALUES (@shop, @agent, @lat, @lng, @dist, @outcome, @comment, @photo) RETURNING id", conn, tx))
+            INSERT INTO visits (shop_id, agent_id, latitude, longitude, distance_m, outcome, comment, photo_id, visited_at, client_id)
+            VALUES (@shop, @agent, @lat, @lng, @dist, @outcome, @comment, @photo, @at, @cid) RETURNING id", conn, tx))
         {
+            cmd.Parameters.AddWithValue("at", visitedAt);
+            cmd.Parameters.Add(new NpgsqlParameter("cid", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = Db(req.ClientId) });
             cmd.Parameters.AddWithValue("shop", shopId);
             cmd.Parameters.Add(new NpgsqlParameter("agent", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = Db(agentId) });
             cmd.Parameters.Add(new NpgsqlParameter("lat", NpgsqlTypes.NpgsqlDbType.Double) { Value = Db(req.Latitude) });
@@ -379,14 +397,16 @@ public sealed class Repository
             visitId = (long)(await cmd.ExecuteScalarAsync(ct))!;
         }
 
+        // A check-in sent late must not undo a newer one: the shop only moves forward.
         await using (var cmd = new NpgsqlCommand(@"
-            UPDATE shops SET last_visit_at = now(), last_comment = coalesce(@comment, last_comment),
+            UPDATE shops SET last_visit_at = @at, last_comment = coalesce(@comment, last_comment),
                              next_visit_on = @next, updated_at = now()
-            WHERE id = @id", conn, tx))
+            WHERE id = @id AND (last_visit_at IS NULL OR last_visit_at <= @at)", conn, tx))
         {
             cmd.Parameters.AddWithValue("id", shopId);
+            cmd.Parameters.AddWithValue("at", visitedAt);
             cmd.Parameters.AddWithValue("comment", Db(comment));
-            cmd.Parameters.AddWithValue("next", req.NextVisitOn ?? TodayInTashkent.AddDays(every));
+            cmd.Parameters.AddWithValue("next", req.NextVisitOn ?? visitDay.AddDays(every));
             await cmd.ExecuteNonQueryAsync(ct);
         }
 
@@ -396,6 +416,63 @@ public sealed class Repository
 
     // ---------------------------------------------------------------- reports
 
+    /// <summary>A check-in further than this from the shop, or without GPS, is flagged.</summary>
+    public const int FarAwayM = 200;
+
+    public sealed record DayVisit(string ShopName, string Priority, string? AgentName, bool FromOldApp, string Outcome, int? DistanceM);
+    public sealed record DayShop(string Name, string? FoundBy);
+
+    /// <summary>Everything done on one day (Tashkent time): visits and new shops.</summary>
+    public async Task<(List<DayVisit> Visits, List<DayShop> NewShops)> GetDayAsync(DateOnly day, CancellationToken ct = default)
+    {
+        var visits = new List<DayVisit>();
+        await using (var cmd = _db.CreateCommand(@"
+            SELECT s.name, s.priority, a.name, v.agent_id IS NULL, v.outcome, v.distance_m
+            FROM visits v JOIN shops s ON s.id = v.shop_id LEFT JOIN agents a ON a.telegram_id = v.agent_id
+            WHERE (v.visited_at AT TIME ZONE 'Asia/Tashkent')::date = @day
+            ORDER BY v.visited_at"))
+        {
+            cmd.Parameters.AddWithValue("day", day);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+                visits.Add(new DayVisit(r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetBoolean(3),
+                    r.GetString(4), r.IsDBNull(5) ? null : r.GetInt32(5)));
+        }
+
+        var shops = new List<DayShop>();
+        await using (var cmd = _db.CreateCommand(@"
+            SELECT s.name, a.name FROM shops s LEFT JOIN agents a ON a.telegram_id = s.created_by
+            WHERE (s.created_at AT TIME ZONE 'Asia/Tashkent')::date = @day ORDER BY s.created_at"))
+        {
+            cmd.Parameters.AddWithValue("day", day);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct)) shops.Add(new DayShop(r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1)));
+        }
+        return (visits, shops);
+    }
+
+    /// <summary>Marks the day's report as sent. False if it was sent already (or by another copy of the app).</summary>
+    public async Task<bool> MarkReportSentAsync(DateOnly day, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("INSERT INTO report_sent (day) VALUES (@day) ON CONFLICT DO NOTHING");
+        cmd.Parameters.AddWithValue("day", day);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    public async Task UnmarkReportSentAsync(DateOnly day, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("DELETE FROM report_sent WHERE day = @day");
+        cmd.Parameters.AddWithValue("day", day);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<bool> IsReportSentAsync(DateOnly day, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("SELECT EXISTS (SELECT 1 FROM report_sent WHERE day = @day)");
+        cmd.Parameters.AddWithValue("day", day);
+        return (bool)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
     public async Task<List<AgentStats>> GetAgentStatsAsync(CancellationToken ct = default)
     {
         var list = new List<AgentStats>();
@@ -404,12 +481,15 @@ public sealed class Repository
                    (SELECT count(*) FROM visits v WHERE v.agent_id = a.telegram_id AND (v.visited_at AT TIME ZONE 'Asia/Tashkent')::date = @today),
                    (SELECT count(*) FROM visits v WHERE v.agent_id = a.telegram_id AND v.visited_at >= now() - interval '7 days'),
                    (SELECT count(*) FROM shops s WHERE s.created_by = a.telegram_id),
-                   (SELECT count(*) FROM shops s WHERE s.created_by = a.telegram_id AND s.created_at >= now() - interval '7 days')
+                   (SELECT count(*) FROM shops s WHERE s.created_by = a.telegram_id AND s.created_at >= now() - interval '7 days'),
+                   (SELECT count(*) FROM visits v WHERE v.agent_id = a.telegram_id AND (v.visited_at AT TIME ZONE 'Asia/Tashkent')::date = @today
+                      AND (v.distance_m IS NULL OR v.distance_m > @far))
             FROM agents a WHERE a.active ORDER BY a.name");
+        cmd.Parameters.AddWithValue("far", FarAwayM);
         cmd.Parameters.AddWithValue("today", TodayInTashkent);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
-            list.Add(new AgentStats(r.GetInt64(0), r.GetString(1), (int)r.GetInt64(2), (int)r.GetInt64(3), (int)r.GetInt64(4), (int)r.GetInt64(5)));
+            list.Add(new AgentStats(r.GetInt64(0), r.GetString(1), (int)r.GetInt64(2), (int)r.GetInt64(3), (int)r.GetInt64(4), (int)r.GetInt64(5), (int)r.GetInt64(6)));
         return list;
     }
 

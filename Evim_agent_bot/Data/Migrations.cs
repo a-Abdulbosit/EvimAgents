@@ -143,6 +143,16 @@ public static class Migrations
                 weekday    INTEGER NULL CHECK (weekday BETWEEN 1 AND 7),
                 polygon    JSONB   NOT NULL,   -- [[lng, lat], ...]
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now());"),
+
+        // Shop priority (A = most important, visited most often), offline check-ins sent later
+        // (client_id makes a re-sent visit count once) and the day each evening report went out.
+        (8, "priority, offline visits, daily report", @"
+            ALTER TABLE shops ADD COLUMN priority CHAR(1) NOT NULL DEFAULT 'B' CHECK (priority IN ('A', 'B', 'C'));
+            ALTER TABLE visits ADD COLUMN client_id UUID NULL UNIQUE;
+            ALTER TABLE visits ADD COLUMN received_at TIMESTAMPTZ NOT NULL DEFAULT now();
+            CREATE TABLE report_sent (
+                day     DATE PRIMARY KEY,
+                sent_at TIMESTAMPTZ NOT NULL DEFAULT now());"),
     };
 
     public static async Task RunAsync(NpgsqlDataSource db, ILogger log, CancellationToken ct = default)

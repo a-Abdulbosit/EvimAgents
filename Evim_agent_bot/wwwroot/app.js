@@ -22,6 +22,11 @@ const state = {
     selecting: false, // manager: choosing shops to delete
     selected: new Set(),
     zones: [], // day zones: { id, name, weekday, polygon: [[lng, lat], ...] }
+    prio: "", // filter: "" | "A" | "B" | "C"
+    zone: "", // filter: "" | zone id | "none" (outside all zones)
+    sort: "urgency", // list order: urgency | distance | name | priority
+    queueCount: 0, // check-ins saved on the phone, waiting for internet
+    offline: false, // last request to the server failed for lack of network
 }
 
 // Small line icons (stroke uses currentColor).
@@ -38,6 +43,7 @@ const IC = {
     clock: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
     eye_off: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/></svg>',
     flag: '<svg class="ic" viewBox="0 0 24 24"><path d="M5 21V4h11l-1.5 4L16 12H5"/></svg>',
+    funnel: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 5h16l-6 7.5V19l-4 1v-7.5z"/></svg>',
 }
 
 // ---------------------------------------------------------------- helpers
@@ -58,8 +64,14 @@ function esc(value) {
         .replace(/"/g, "&quot;").replace(/'/g, "&#39;")
 }
 
-async function api(method, url, body) {
+// timeoutMs: give up on a hanging request (weak mobile internet) and treat it as "no network".
+async function api(method, url, body, timeoutMs) {
     const init = { method, headers: {} }
+    if (timeoutMs) {
+        const ctrl = new AbortController()
+        setTimeout(() => ctrl.abort(), timeoutMs)
+        init.signal = ctrl.signal
+    }
     if (body instanceof FormData) init.body = body
     else if (body !== undefined) {
         init.headers["Content-Type"] = "application/json"
@@ -69,8 +81,10 @@ async function api(method, url, body) {
     try {
         res = await fetch(url, init)
     } catch {
+        setOffline(true)
         throw { status: 0, message: t("error_network") }
     }
+    setOffline(false)
     if (res.status === 401 && state.me) {
         window.location.reload() // session ended: log in again
         throw { status: 401 }
@@ -98,6 +112,14 @@ function toast(message, isError = false) {
     clearTimeout(toastTimer)
     toastTimer = setTimeout(() => (el.hidden = true), 3000)
 }
+
+function uuid() {
+    if (crypto.randomUUID) return crypto.randomUUID()
+    return "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
+        (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16))
+}
+
+const prioBadge = (shop) => `<span class="prio p${shop.priority}">${shop.priority}</span>`
 
 function haptic(type = "success") {
     if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(type)
@@ -224,10 +246,14 @@ function applyLanguage() {
     const everySelect = document.querySelector("#addForm select[name=visitEveryDays]")
     everySelect.innerHTML = [7, 14, 21, 30, 60].map((n) =>
         `<option value="${n}" ${n === 14 ? "selected" : ""}>${esc(t("every_days", { n }))}</option>`).join("")
+    document.querySelector("#addForm select[name=priority]").innerHTML = ["A", "B", "C"].map((p) =>
+        `<option value="${p}" ${p === "B" ? "selected" : ""}>${esc(t("prio_" + p))}</option>`).join("")
     document.querySelector("#agentForm select[name=role]").innerHTML =
         `<option value="agent">${esc(t("role_agent"))}</option><option value="manager">${esc(t("role_manager"))}</option>`
 
     renderChips()
+    renderFilterRow()
+    renderSyncPill()
     renderLegend()
     if (state.today) updateMapPill()
     renderCurrentView()
@@ -251,12 +277,29 @@ function showLogin(message, allowPassword) {
 }
 
 async function login() {
+    await loginOnline()
+    try { localStorage.setItem("cache_me", JSON.stringify(state.me)) } catch { /* storage full */ }
+}
+
+async function loginOnline() {
     state.options = await api("GET", "/auth/options").catch(() => state.options)
+
+    // No internet: open with the saved user and data; the server checks access again when online.
+    const offlineMe = () => {
+        const me = JSON.parse(localStorage.getItem("cache_me") || "null")
+        const tgId = tg && tg.initDataUnsafe.user ? tg.initDataUnsafe.user.id : null
+        return me && (!tg || me.id === tgId) ? me : null
+    }
 
     try {
         state.me = await api("GET", "/api/me")
         return
-    } catch { /* not logged in yet */ }
+    } catch (e) {
+        if (e.status === 0 && offlineMe()) {
+            state.me = offlineMe()
+            return
+        }
+    }
 
     if (tg) {
         try {
@@ -289,9 +332,23 @@ async function login() {
 // ---------------------------------------------------------------- data
 
 async function loadShops() {
-    const data = await api("GET", "/api/shops")
+    let data
+    try {
+        data = await api("GET", "/api/shops")
+        try { localStorage.setItem("cache_shops", JSON.stringify(data)) } catch { /* storage full */ }
+    } catch (e) {
+        // No internet: keep what we have, or show the copy saved last time.
+        if (e.status !== 0) throw e
+        if (state.shops.length) return
+        const cached = JSON.parse(localStorage.getItem("cache_shops") || "null")
+        if (!cached) throw e
+        data = { ...cached, today: [cached.today, tashkentDate(new Date().toISOString())].sort()[1] }
+        toast(t("offline_data"))
+    }
     state.today = data.today
     state.shops = data.shops
+    await applyQueuedVisits()
+    markShopZones()
     updateMap()
     updateMapPill()
     if (state.view === "shops") renderShopList()
@@ -325,7 +382,7 @@ function getPositionOnce() {
                 resolve(state.myPos)
             },
             () => resolve(state.myPos),
-            { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 },
+            { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 },
         )
     })
 }
@@ -360,6 +417,79 @@ function matchesFilter(shop, filter) {
         case "inactive": return shop.status === 2
         default: return true
     }
+}
+
+// ---------------------------------------------------------------- priority / district filters
+
+// Which zones (districts) each shop is in: for the district filter and search.
+function markShopZones() {
+    for (const s of state.shops)
+        s._zones = state.zones.filter((z) => pointInPolygon(s.latitude, s.longitude, z.polygon)).map((z) => z.id)
+}
+
+// Priority and district apply to both the list and the map.
+function matchesExtra(shop) {
+    if (state.prio && shop.priority !== state.prio) return false
+    if (state.zone === "none") return !(shop._zones || []).length
+    if (state.zone) return (shop._zones || []).includes(Number(state.zone))
+    return true
+}
+
+const filtersOn = () => !!(state.prio || state.zone)
+
+function filterOptions() {
+    return {
+        prio: [["", t("f_prio_all")], ...["A", "B", "C"].map((p) => [p, t("prio_" + p)])],
+        zone: [["", t("f_zone_all")], ...state.zones.map((z) => [String(z.id), z.name]), ...(state.zones.length ? [["none", t("f_zone_none")]] : [])],
+        sort: ["urgency", "distance", "priority", "name"].map((s) => [s, t("sort_" + s)]),
+    }
+}
+
+function renderFilterRow() {
+    const o = filterOptions()
+    const sel = (name, list) => `<select data-f="${name}" class="${name !== "sort" && state[name] ? "on" : ""}">${list.map(([v, label]) =>
+        `<option value="${esc(v)}" ${String(state[name]) === v ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>`
+    $("shopFilterRow").innerHTML = sel("prio", o.prio) + (state.zones.length ? sel("zone", o.zone) : "") + sel("sort", o.sort)
+    const btn = document.querySelector(".map-filter-btn")
+    if (btn) btn.classList.toggle("on", filtersOn())
+}
+
+function setFilter(name, value) {
+    state[name] = value
+    if (name === "zone" && value && value !== "none" && !state.zones.some((z) => String(z.id) === value)) state.zone = ""
+    renderFilterRow()
+    renderShopList()
+    updateMap(true)
+}
+
+// Map: the funnel button opens the same filters in a sheet.
+function openMapFilters() {
+    const o = filterOptions()
+    const group = (name, list) => `<div class="filter-group"><span class="label">${esc(t(name === "prio" ? "priority" : "district"))}</span>
+        <div class="chips wrap">${list.map(([v, label]) =>
+            `<button type="button" class="chip ${String(state[name]) === v ? "active" : ""}" data-mf="${name}" data-v="${esc(v)}">${esc(label)}</button>`).join("")}</div></div>`
+    const count = () => state.shops.filter((s) => matchesFilter(s, state.mapFilter) && matchesExtra(s)).length
+    openSheet(`<h2>${esc(t("filters"))}</h2>${group("prio", o.prio)}${state.zones.length ? group("zone", o.zone) : ""}
+        <div class="actions"><button class="btn" type="button" id="mfReset">${esc(t("filter_reset"))}</button>
+        <button class="btn primary" type="button" id="mfDone">${esc(t("show_n", { n: count() }))}</button></div>`)
+    $("sheetBody").querySelectorAll("[data-mf]").forEach((b) => b.addEventListener("click", () => {
+        setFilter(b.dataset.mf, b.dataset.v)
+        openMapFilters()
+    }))
+    $("mfReset").addEventListener("click", () => {
+        state.prio = ""
+        setFilter("zone", "")
+        openMapFilters()
+    })
+    $("mfDone").addEventListener("click", closeSheet)
+}
+
+function filterButton() {
+    const div = document.createElement("div")
+    div.className = "maplibregl-ctrl maplibregl-ctrl-group"
+    div.innerHTML = `<button type="button" class="locate-btn filter-btn map-filter-btn ${filtersOn() ? "on" : ""}" aria-label="filter">${IC.funnel}</button>`
+    div.firstElementChild.addEventListener("click", openMapFilters)
+    return { onAdd: () => div, onRemove: () => div.remove() }
 }
 
 function renderChips() {
@@ -415,7 +545,7 @@ function shopRow(shop, extra = "") {
             ${state.selecting && !extra ? `<span class="check-box">${IC.check}</span>` : ""}
             <span class="avatar ${st}">${visitedToday(shop) ? IC.check : IC.shop}</span>
             <div class="row-main">
-                <div class="row-title">${extra}${esc(shop.name)}</div>
+                <div class="row-title">${extra}${prioBadge(shop)}${esc(shop.name)}</div>
                 <div class="row-sub">${esc(nextVisitText(shop))}${dist != null ? " · " + esc(formatDistance(dist)) : ""}</div>
                 ${shop.lastComment ? `<div class="row-comment">💬 ${esc(shop.lastComment)}</div>` : ""}
             </div>
@@ -427,14 +557,27 @@ function renderShopList() {
     const q = state.search.trim().toLowerCase()
     const digits = q.replace(/\D/g, "")
     const order = { overdue: 0, today: 1, planned: 2, inactive: 3 }
+    const prioRank = { A: 0, B: 1, C: 2 }
+    // Search by district too: typing "Чиланзар" finds the shops inside that zone.
+    const zoneHits = q.length >= 3 ? state.zones.filter((z) => z.name.toLowerCase().includes(q)).map((z) => z.id) : []
+    const byName = (a, b) => a.name.localeCompare(b.name)
+    const byUrgency = (a, b) => order[visitState(a)] - order[visitState(b)]
+    const dist = (s) => distanceTo(s) ?? Infinity
+    const sorts = {
+        urgency: (a, b) => byUrgency(a, b) || prioRank[a.priority] - prioRank[b.priority] || byName(a, b),
+        priority: (a, b) => prioRank[a.priority] - prioRank[b.priority] || byUrgency(a, b) || byName(a, b),
+        distance: (a, b) => dist(a) - dist(b) || byName(a, b),
+        name: byName,
+    }
     const list = state.shops
-        .filter((s) => matchesFilter(s, state.listFilter))
+        .filter((s) => matchesFilter(s, state.listFilter) && matchesExtra(s))
         .filter((s) => !q ||
             s.name.toLowerCase().includes(q) ||
             (s.primaryContactName || "").toLowerCase().includes(q) ||
             (s.address || "").toLowerCase().includes(q) ||
+            (s._zones || []).some((id) => zoneHits.includes(id)) ||
             (digits.length >= 3 && (s.primaryPhone || "").replace(/\D/g, "").includes(digits)))
-        .sort((a, b) => order[visitState(a)] - order[visitState(b)] || a.name.localeCompare(b.name))
+        .sort(sorts[state.sort] || sorts.urgency)
     $("shopList").innerHTML = list.length
         ? list.slice(0, 300).map((s) => shopRow(s)).join("")
         : `<div class="empty">${esc(t("nothing_found"))}</div>`
@@ -494,8 +637,23 @@ async function renderToday() {
             ? data.shops.map((s, i) => shopRow(s, `<span class="num">${i + 1}</span>`)).join("")
             : `<div class="empty">${esc(t("today_empty"))}</div>`
     } catch (e) {
+        if (e.status === 0 && state.shops.length) return renderTodayOffline()
         if (e.message) toast(e.message, true)
     }
+}
+
+// No internet: the same idea from the saved list (due shops, important and near first).
+function renderTodayOffline() {
+    const w = { A: 0.5, B: 1, C: 1.5 }
+    const due = state.shops.filter((s) => ["overdue", "today"].includes(visitState(s)))
+    const list = due
+        .map((s) => ({ s, d: (distanceTo(s) ?? 0) * w[s.priority] + (state.myPos ? 0 : { A: 0, B: 1, C: 2 }[s.priority]) }))
+        .sort((a, b) => a.d - b.d).slice(0, 15).map((x) => x.s)
+    $("todaySubtitle").textContent = t("offline_data")
+    $("fullRouteBtn").hidden = true
+    $("todayList").innerHTML = list.length
+        ? list.map((s, i) => shopRow(s, `<span class="num">${i + 1}</span>`)).join("")
+        : `<div class="empty">${esc(t("today_empty"))}</div>`
 }
 
 // ---------------------------------------------------------------- map
@@ -621,7 +779,14 @@ function addZoneLayers(m, before) {
 }
 
 async function loadZones() {
-    state.zones = await api("GET", "/api/zones").catch(() => state.zones)
+    try {
+        state.zones = await api("GET", "/api/zones")
+        try { localStorage.setItem("cache_zones", JSON.stringify(state.zones)) } catch { /* storage full */ }
+    } catch {
+        if (!state.zones.length) state.zones = JSON.parse(localStorage.getItem("cache_zones") || "[]")
+    }
+    markShopZones()
+    renderFilterRow()
     if (map && map.getSource("zones")) map.getSource("zones").setData(zonesGeoJson(state.zones))
 }
 
@@ -764,6 +929,7 @@ async function initMap() {
     map = newMap("map")
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right")
     map.addControl(locateButton((pos) => map.easeTo({ center: [pos.lng, pos.lat], zoom: Math.max(map.getZoom(), 15), duration: 600 })), "top-right")
+    map.addControl(filterButton(), "top-right")
     map.addControl(legendButton(), "top-right")
     map.on("load", async () => {
         await addPinImages(map)
@@ -841,8 +1007,8 @@ async function initMap() {
 
 function updateMap(fit = false) {
     if (!map || !map.getSource("shops")) return
-    const shops = state.shops.filter((s) => matchesFilter(s, state.mapFilter))
-    const key = state.mapFilter + "|" + state.today + "|" +
+    const shops = state.shops.filter((s) => matchesFilter(s, state.mapFilter) && matchesExtra(s))
+    const key = state.mapFilter + "|" + state.prio + "|" + state.zone + "|" + state.today + "|" +
         shops.map((s) => `${s.id}:${s.latitude}:${s.longitude}:${visitState(s)}:${s.name}`).join(",")
     if (key === mapDataKey && !fit) return
     mapDataKey = key
@@ -878,9 +1044,12 @@ function fitNear(shops, first) {
 // From a shop card: go to the map and fly to the shop, with a ring around its pin.
 function showOnMap(shop) {
     closeSheet()
-    if (!matchesFilter(shop, state.mapFilter)) {
+    if (!matchesFilter(shop, state.mapFilter) || !matchesExtra(shop)) {
         state.mapFilter = "all"
+        state.prio = ""
+        state.zone = ""
         renderChips()
+        renderFilterRow()
         updateMap()
     }
     showView("map")
@@ -896,6 +1065,7 @@ function showOnMap(shop) {
 }
 
 function updateMyPlacemark() {
+    state.myPosAt = Date.now() // called each time myPos changes
     if (!map || !state.myPos || !map.getSource("me")) return
     map.getSource("me").setData({ type: "Point", coordinates: [state.myPos.lng, state.myPos.lat] })
 }
@@ -971,11 +1141,31 @@ let currentShop = null
 
 async function openShop(id) {
     try {
-        currentShop = await api("GET", `/api/shops/${id}`)
+        currentShop = await api("GET", `/api/shops/${id}`, undefined, 15000)
     } catch (e) {
-        return toast(e.message, true)
+        // No internet: open the card from the saved list so the agent can still check in.
+        const shop = e.status === 0 && state.shops.find((s) => s.id === Number(id))
+        if (!shop) return toast(e.message, true)
+        currentShop = {
+            shop,
+            contacts: shop.primaryPhone ? [{ id: 0, name: shop.primaryContactName, phone: shop.primaryPhone, isPrimary: true }] : [],
+            visits: [],
+            offline: true,
+        }
     }
     renderShopSheet()
+}
+
+// Visit proof: was the agent at the shop? Far (> 200 m), no GPS, or sent later from the phone's queue.
+function visitFlags(v) {
+    const f = []
+    if (v.agentId != null) {
+        if (v.distanceM == null) f.push(`<span class="flag far">${esc(t("flag_no_gps"))}</span>`)
+        else if (v.distanceM > 200) f.push(`<span class="flag far">⚠️ ${esc(t("flag_far", { d: formatDistance(v.distanceM) }))}</span>`)
+        else f.push(`<span class="flag ok">📍 ${esc(t("flag_near", { d: formatDistance(v.distanceM) }))}</span>`)
+    }
+    if (v.offline) f.push(`<span class="flag late">${esc(t("flag_late"))}</span>`)
+    return f.join("")
 }
 
 function renderShopSheet() {
@@ -984,9 +1174,10 @@ function renderShopSheet() {
     const dist = distanceTo(shop)
     openSheet(`
         <div class="card-head">
-            <h2>${esc(shop.name)}</h2>
+            <h2>${prioBadge(shop)}${esc(shop.name)}</h2>
             <span class="badge s${shop.status}">${esc(t("status_" + shop.status))}</span>
         </div>
+        ${currentShop.offline ? `<div class="offline-note">${esc(t("offline_card"))}</div>` : ""}
         ${shop.photoUrl ? `<img class="shop-photo" src="${esc(shop.photoUrl)}" alt="" loading="lazy">` : ""}
         ${shop.address || dist != null ? `<div class="meta">${IC.pin}<span>${[shop.address, dist != null ? formatDistance(dist) : ""].filter(Boolean).map(esc).join(" · ")}</span></div>` : ""}
 
@@ -1000,6 +1191,7 @@ function renderShopSheet() {
             <div><span>${esc(t("next_visit"))}</span><b class="state-${st}">${esc(nextVisitText(shop))}</b></div>
             <div><span>${esc(t("last_visit"))}</span><b>${shop.lastVisitAt ? esc(formatDateTime(shop.lastVisitAt)) : esc(t("never"))}</b></div>
             <div><span>${esc(t("visit_every"))}</span><b>${esc(t("every_days", { n: shop.visitEveryDays }))}</b></div>
+            <div><span>${esc(t("priority"))}</span><b>${esc(t("prio_" + shop.priority))}</b></div>
             ${state.me.role === "manager" ? `<div><span>${esc(t("found_by"))}</span><b>${esc(shop.createdByName || "—")}<br><small class="muted">${esc(formatDate(shop.createdAt))}</small></b></div>` : ""}
         </div>
 
@@ -1008,7 +1200,7 @@ function renderShopSheet() {
 
         <div class="section-head">
             <h3>${esc(t("contacts"))}</h3>
-            <button class="btn small" data-action="add-contact">${IC.plus}${esc(t("add_contact").replace("+ ", ""))}</button>
+            <button class="btn small" data-action="add-contact" ${currentShop.offline ? "hidden" : ""}>${IC.plus}${esc(t("add_contact").replace("+ ", ""))}</button>
         </div>
         ${contacts.map((c) => `
             <div class="row">
@@ -1026,12 +1218,13 @@ function renderShopSheet() {
                     <b>${esc(t("outcome_" + v.outcome))}</b>
                     <span class="muted">${esc(formatDateTime(v.visitedAt))}</span>
                 </div>
-                <div class="muted">${esc(v.agentName || "")}${v.distanceM != null && v.distanceM > 200 ? " · " + esc(t("far_away", { n: v.distanceM })) : ""}</div>
+                <div class="muted">${esc(v.agentName || "")}</div>
+                <div>${visitFlags(v)}</div>
                 ${v.comment ? `<div>${esc(v.comment)}</div>` : ""}
                 ${v.photoUrl ? `<img class="visit-photo" src="${esc(v.photoUrl)}" alt="" loading="lazy">` : ""}
             </div>`).join("") : `<div class="empty">${esc(t("no_visits"))}</div>`}
 
-        <div class="actions">
+        <div class="actions" ${currentShop.offline ? "hidden" : ""}>
             <button class="btn" data-action="edit-shop">${IC.edit}${esc(t("edit"))}</button>
             ${state.me.role === "manager" ? `<button class="btn danger" data-action="delete-shop">${IC.trash}${esc(t("delete"))}</button>` : ""}
         </div>
@@ -1144,16 +1337,37 @@ function renderCheckInForm() {
         const btn = form.querySelector("button[type=submit]")
         btn.disabled = true
         btn.textContent = t("saving")
-        try {
-            const [pos, photoId] = await Promise.all([getPositionOnce(), uploadPhoto(state.visitPhoto)])
-            await api("POST", `/api/shops/${shop.id}/visits`, {
+        // A fresh fix from the running GPS watch is used at once (waiting for a new one can take long).
+        const pos = state.myPos && Date.now() - (state.myPosAt || 0) < 60000 ? state.myPos : await getPositionOnce()
+
+        // Visit proof: warn before saving a check-in made away from the shop or without GPS.
+        const d = pos ? distanceM(pos.lat, pos.lng, shop.latitude, shop.longitude) : null
+        if (d == null || d > 200) {
+            haptic("warning")
+            const ok = await confirmAsync(d == null ? t("proof_no_gps") : t("proof_far", { d: formatDistance(d) }))
+            if (!ok) {
+                btn.disabled = false
+                btn.textContent = t("save")
+                return
+            }
+        }
+
+        const item = {
+            clientId: uuid(),
+            shopId: shop.id,
+            shopName: shop.name,
+            photo: state.visitPhoto,
+            body: {
                 latitude: pos ? pos.lat : null,
                 longitude: pos ? pos.lng : null,
                 outcome: form.outcome.value,
                 comment: form.comment.value,
                 nextVisitOn: form.nextVisitOn.value || null,
-                photoId,
-            })
+                visitedAt: new Date().toISOString(),
+            },
+        }
+        try {
+            await sendVisit(item)
             haptic()
             state.visitPhoto = null
             toast(t("check_in_saved"))
@@ -1161,11 +1375,145 @@ function renderCheckInForm() {
             await openShop(shop.id)
             if (state.view === "today") renderToday()
         } catch (e) {
+            if (e.status === 0) {
+                // Weak or no internet: keep it on the phone and send it later.
+                item.queued = true
+                await queueAdd(item)
+                haptic()
+                state.visitPhoto = null
+                await applyQueuedVisits()
+                renderSyncPill()
+                updateMap()
+                updateMapPill()
+                toast(t("saved_offline"))
+                currentShop = { ...currentShop, shop: state.shops.find((s) => s.id === shop.id) || shop }
+                renderShopSheet()
+                if (state.view === "today") renderToday()
+                return
+            }
             btn.disabled = false
             btn.textContent = t("save")
             toast(e.message, true)
         }
     })
+}
+
+// ---------------------------------------------------------------- offline check-ins
+// A check-in made without internet waits in the phone (IndexedDB, with its photo) and is sent as
+// soon as the internet is back. The server saves each one once (clientId) with its real time.
+
+const QUEUE_DB = "evim-offline"
+let queueDbPromise = null
+
+function queueDb() {
+    if (!window.indexedDB) return Promise.reject(new Error("no IndexedDB"))
+    queueDbPromise = queueDbPromise || new Promise((resolve, reject) => {
+        const req = indexedDB.open(QUEUE_DB, 1)
+        req.onupgradeneeded = () => req.result.createObjectStore("visits", { keyPath: "clientId" })
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error)
+    })
+    return queueDbPromise
+}
+
+async function queueTx(mode, fn) {
+    const db = await queueDb()
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction("visits", mode)
+        const result = fn(tx.objectStore("visits"))
+        tx.oncomplete = () => resolve(result && "result" in result ? result.result : undefined)
+        tx.onerror = () => reject(tx.error)
+    })
+}
+
+const queueAdd = (item) => queueTx("readwrite", (s) => s.put(item)).then(refreshQueueCount)
+const queueAll = () => queueTx("readonly", (s) => s.getAll()).catch(() => [])
+const queueDelete = (id) => queueTx("readwrite", (s) => s.delete(id))
+
+async function refreshQueueCount() {
+    state.queueCount = (await queueAll()).length
+    renderSyncPill()
+}
+
+// Upload the photo, then the visit. Short timeouts: on weak internet it is better to queue than to hang.
+async function sendVisit(item) {
+    const blob = item.photo instanceof Blob ? item.photo : null
+    let photoId = item.photoId
+    if (!photoId && blob) {
+        const fd = new FormData()
+        fd.append("file", blob, "photo.jpg")
+        photoId = (await api("POST", "/api/photos", fd, 45000)).id
+        item.photoId = photoId // a retry does not upload the photo again
+    }
+    // Only a queued check-in sends its time; a check-in sent right away is timed by the server.
+    const body = { ...item.body, photoId, clientId: item.clientId }
+    if (!item.queued) delete body.visitedAt
+    return api("POST", `/api/shops/${item.shopId}/visits`, body, 20000)
+}
+
+// Show queued check-ins in the lists and on the map as already done.
+async function applyQueuedVisits() {
+    const items = await queueAll()
+    state.queueCount = items.length
+    for (const it of items) {
+        const s = state.shops.find((x) => x.id === it.shopId)
+        if (!s || (s.lastVisitAt && s.lastVisitAt >= it.body.visitedAt)) continue
+        s.lastVisitAt = it.body.visitedAt
+        if (it.body.nextVisitOn) s.nextVisitOn = it.body.nextVisitOn
+        if (it.body.comment) s.lastComment = it.body.comment
+    }
+    renderSyncPill()
+}
+
+let flushing = false
+async function flushQueue() {
+    if (flushing || !state.me) return
+    const items = await queueAll()
+    state.queueCount = items.length
+    if (!items.length) return renderSyncPill()
+    flushing = true
+    renderSyncPill()
+    let sent = 0
+    try {
+        for (const it of items.sort((a, b) => a.body.visitedAt.localeCompare(b.body.visitedAt))) {
+            try {
+                await sendVisit(it)
+                await queueDelete(it.clientId)
+                sent++
+            } catch (e) {
+                if (e.status === 0 || e.status === 401 || e.status >= 500 || e.status === 429) {
+                    if (it.photoId) await queueTx("readwrite", (s) => s.put(it)) // keep the uploaded photo id
+                    break // still offline: try again later
+                }
+                // The server will never take this one (e.g. older than 3 days): drop it and say so.
+                await queueDelete(it.clientId)
+                toast(t("queue_failed", { name: it.shopName, error: e.message }), true)
+            }
+        }
+    } finally {
+        flushing = false
+        await refreshQueueCount()
+    }
+    if (sent) {
+        toast(t("queue_sent", { n: sent }))
+        await loadShops().catch(() => {})
+        if (state.view === "today") renderToday()
+    }
+}
+
+function setOffline(on) {
+    if (state.offline === on) return
+    state.offline = on
+    renderSyncPill()
+    if (!on) setTimeout(flushQueue, 500)
+}
+
+function renderSyncPill() {
+    const pill = $("syncPill")
+    if (!pill) return
+    pill.hidden = !state.queueCount && !state.offline
+    pill.classList.toggle("offline", !state.queueCount)
+    pill.textContent = state.queueCount ? (flushing ? t("queue_sending") : t("queue_n", { n: state.queueCount })) : "📴 " + t("offline")
 }
 
 async function renderEditShopForm() {
@@ -1179,6 +1527,9 @@ async function renderEditShopForm() {
                 ${[0, 1, 2].map((s) => `<option value="${s}" ${s === shop.status ? "selected" : ""}>${esc(t("status_" + s))}</option>`).join("")}
             </select></label>
             <label><span>${esc(t("notes"))}</span><textarea name="notes" rows="3" maxlength="2000">${esc(shop.notes || "")}</textarea></label>
+            <label><span>${esc(t("priority"))}</span><select name="priority">
+                ${["A", "B", "C"].map((p) => `<option value="${p}" ${p === shop.priority ? "selected" : ""}>${esc(t("prio_" + p))}</option>`).join("")}
+            </select><small class="muted">${esc(t("prio_hint"))}</small></label>
             <label><span>${esc(t("visit_every"))}</span><select name="visitEveryDays">
                 ${[...new Set([7, 14, 21, 30, 60, shop.visitEveryDays])].sort((a, b) => a - b).map((n) =>
                     `<option value="${n}" ${n === shop.visitEveryDays ? "selected" : ""}>${esc(t("every_days", { n }))}</option>`).join("")}
@@ -1199,6 +1550,7 @@ async function renderEditShopForm() {
                 notes: f.notes.value,
                 visitEveryDays: Number(f.visitEveryDays.value),
                 nextVisitOn: f.nextVisitOn.value || null,
+                priority: f.priority.value,
             })
             haptic()
             toast(t("saved"))
@@ -1209,6 +1561,7 @@ async function renderEditShopForm() {
         }
     })
     $("changePlaceBtn").addEventListener("click", () => changeShopPlace(shop))
+    linkPriorityToInterval($("editShopForm"))
 }
 
 // Save a new place for the shop, keeping everything else as it is.
@@ -1220,6 +1573,7 @@ async function moveShop(shop, pos) {
         notes: shop.notes,
         visitEveryDays: shop.visitEveryDays,
         nextVisitOn: shop.nextVisitOn,
+        priority: shop.priority,
         latitude: pos.lat,
         longitude: pos.lng,
     })
@@ -1355,6 +1709,7 @@ async function submitAddForm(event, force = false) {
             status: Number(f.status.value),
             notes: f.notes.value,
             visitEveryDays: Number(f.visitEveryDays.value),
+            priority: f.priority.value,
             photoId,
             contact: f.phone.value ? { name: f.contactName.value, position: f.contactPosition.value, phone: f.phone.value, isPrimary: true } : null,
             force,
@@ -1386,6 +1741,17 @@ async function submitAddForm(event, force = false) {
     }
 }
 
+// Picking a priority suggests its visit interval: A every 7 days, B 14, C 30.
+const PRIO_DAYS = { A: 7, B: 14, C: 30 }
+function linkPriorityToInterval(form) {
+    form.priority.addEventListener("change", () => {
+        const n = PRIO_DAYS[form.priority.value]
+        if (![...form.visitEveryDays.options].some((o) => Number(o.value) === n))
+            form.visitEveryDays.add(new Option(t("every_days", { n }), n))
+        form.visitEveryDays.value = String(n)
+    })
+}
+
 function setAddPhoto(file) {
     state.addPhoto = file
     const img = $("addPhotoPreview")
@@ -1404,10 +1770,10 @@ async function renderAdmin() {
         state.agents = agents
         renderZoneList()
         $("statsTable").innerHTML = `
-            <tr><th>${esc(t("stats_agent"))}</th><th>${esc(t("stats_today"))}</th><th>${esc(t("stats_week"))}</th>
+            <tr><th>${esc(t("stats_agent"))}</th><th>${esc(t("stats_today"))}</th><th>${esc(t("stats_far"))}</th><th>${esc(t("stats_week"))}</th>
                 <th>${esc(t("stats_found"))}</th><th>${esc(t("stats_found_week"))}</th></tr>
             ${stats.agents.map((a) => `
-                <tr><td>${esc(a.name || a.telegramId)}</td><td>${a.visitsToday}</td><td>${a.visits7Days}</td>
+                <tr><td>${esc(a.name || a.telegramId)}</td><td>${a.visitsToday}</td><td class="${a.farToday ? "state-overdue" : ""}">${a.farToday}</td><td>${a.visits7Days}</td>
                     <td>${a.shopsFound}</td><td>${a.shopsFound7Days}</td></tr>`).join("")}`
         $("agentList").innerHTML = agents.map((a) => `
             <div class="row">
@@ -1539,6 +1905,36 @@ function bindEvents() {
     $("bulkCancel").addEventListener("click", () => setSelecting(false))
     $("bulkDelete").addEventListener("click", deleteSelected)
     $("agentForm").addEventListener("submit", submitAgentForm)
+    $("shopFilterRow").addEventListener("change", (e) => {
+        if (e.target.dataset.f) setFilter(e.target.dataset.f, e.target.value)
+    })
+    linkPriorityToInterval($("addForm"))
+    $("syncPill").addEventListener("click", flushQueue)
+    window.addEventListener("online", () => setTimeout(async () => {
+        await flushQueue()
+        loadShops().catch(() => {})
+    }, 1000))
+    $("reportShowBtn").addEventListener("click", async () => {
+        try {
+            const res = await api("GET", "/api/admin/report")
+            // The report is Telegram HTML (<b>…</b>): show it as plain text here.
+            const tmp = document.createElement("div")
+            tmp.innerHTML = res.text.replace(/<(?!\/?b>)[^>]*>/g, "")
+            $("reportText").textContent = tmp.textContent
+            $("reportText").hidden = false
+        } catch (e) {
+            toast(e.message, true)
+        }
+    })
+    $("reportSendBtn").addEventListener("click", async () => {
+        try {
+            await api("POST", "/api/admin/report/send")
+            haptic()
+            toast(t("report_sent"))
+        } catch (e) {
+            toast(e.message, true)
+        }
+    })
     $("agentList").addEventListener("click", onAgentListClick)
     $("logoutBtn").addEventListener("click", async () => {
         await api("POST", "/auth/logout").catch(() => {})
@@ -1548,8 +1944,10 @@ function bindEvents() {
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden && state.me) loadShops().catch(() => {})
     })
-    setInterval(() => {
-        if (!document.hidden && state.me) loadShops().catch(() => {})
+    setInterval(async () => {
+        if (document.hidden || !state.me) return
+        await flushQueue()
+        loadShops().catch(() => {})
     }, 60000)
 }
 
@@ -1570,7 +1968,11 @@ async function start() {
     applyLanguage()
     showView("map")
     watchPosition()
+    await refreshQueueCount().catch(() => {})
     await loadShops().catch((e) => toast(e.message, true))
+    flushQueue()
+    // Keeps the app files on the phone so it opens without internet.
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {})
     await loadZones()
     initMap()
     renderCurrentView()
