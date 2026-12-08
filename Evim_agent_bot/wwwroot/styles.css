@@ -9,9 +9,9 @@
     --accent: var(--tg-theme-button-color, #2563eb);
     --accent-text: var(--tg-theme-button-text-color, #ffffff);
     --border: rgba(127, 127, 127, 0.2);
-    --red: #dc2626;
-    --orange: #f59e0b;
-    --green: #16a34a;
+    --red: #e53935;
+    --orange: #fb8c00;
+    --green: #2e7d32;
     --gray: #9ca3af;
     --radius: 12px;
     --tabs-h: 60px;
@@ -74,7 +74,7 @@ main { flex: 1; min-height: 0; position: relative; }
 
 #view-map { padding: 0; display: flex; flex-direction: column; }
 #view-map .chips { padding: 8px 12px; background: var(--bg); }
-#map { flex: 1; min-height: 200px; }
+#map { flex: 1; min-height: 200px; touch-action: none; overscroll-behavior: contain; }
 
 .legend {
     display: flex;
