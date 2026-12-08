@@ -552,3 +552,6 @@ h2.spaced { margin-top: 22px; }
 .report-text { white-space: pre-wrap; background: var(--bg); border-radius: 14px; padding: 12px 14px; margin-top: 10px; font-size: 14px; box-shadow: var(--shadow); }
 #view-shops .chip.active { background: var(--accent); color: var(--accent-text); }
 .report-buttons .btn { background: var(--bg) !important; box-shadow: var(--shadow); }
+/* shop card: space between "Show on map" and the facts; a lone last fact takes the full row */
+.sheet .btn.block + .facts { margin-top: 14px; }
+.facts > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
