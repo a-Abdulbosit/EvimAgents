@@ -30,8 +30,9 @@ public sealed record ShopSummary(
     int Status,
     string? Notes,
     string? PhotoUrl,
-    long? AssignedAgentId,
-    string? AssignedAgentName,
+    long? CreatedById,
+    string? CreatedByName,
+    DateTime CreatedAt,
     int VisitEveryDays,
     DateOnly? NextVisitOn,
     DateTime? LastVisitAt,
@@ -52,9 +53,9 @@ public sealed record Visit(
     string? Comment,
     string? PhotoUrl);
 
-public sealed record ShopDetails(ShopSummary Shop, IReadOnlyList<Contact> Contacts, IReadOnlyList<Visit> Visits, DateTime CreatedAt, string? CreatedByName);
+public sealed record ShopDetails(ShopSummary Shop, IReadOnlyList<Contact> Contacts, IReadOnlyList<Visit> Visits);
 
-public sealed record AgentStats(long TelegramId, string Name, int VisitsToday, int Visits7Days, int ShopsAssigned, int ShopsOverdue);
+public sealed record AgentStats(long TelegramId, string Name, int VisitsToday, int Visits7Days, int ShopsFound, int ShopsFound7Days);
 
 // ---------- Requests ----------
 
@@ -79,7 +80,6 @@ public sealed record UpdateShopRequest(
     string? Notes,
     int VisitEveryDays,
     DateOnly? NextVisitOn,
-    long? AssignedAgentId,
     double? Latitude,
     double? Longitude);
 

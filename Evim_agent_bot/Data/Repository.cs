@@ -76,10 +76,10 @@ public sealed class Repository
 
     private const string ShopSelect = @"
         SELECT s.id, s.name, s.latitude, s.longitude, s.address, s.status, s.notes, s.photo_id,
-               s.assigned_agent, a.name, s.visit_every_days, s.next_visit_on, s.last_visit_at, s.last_comment,
+               s.created_by, a.name, s.created_at, s.visit_every_days, s.next_visit_on, s.last_visit_at, s.last_comment,
                c.phone, c.name
         FROM shops s
-        LEFT JOIN agents a ON a.telegram_id = s.assigned_agent
+        LEFT JOIN agents a ON a.telegram_id = s.created_by
         LEFT JOIN LATERAL (
             SELECT phone, name FROM shop_contacts WHERE shop_id = s.id ORDER BY is_primary DESC, id LIMIT 1
         ) c ON TRUE";
@@ -93,14 +93,15 @@ public sealed class Repository
         Status: r.GetInt32(5),
         Notes: r.IsDBNull(6) ? null : r.GetString(6),
         PhotoUrl: r.IsDBNull(7) ? null : $"/photos/{r.GetGuid(7)}",
-        AssignedAgentId: r.IsDBNull(8) ? null : r.GetInt64(8),
-        AssignedAgentName: r.IsDBNull(9) ? null : r.GetString(9),
-        VisitEveryDays: r.GetInt32(10),
-        NextVisitOn: r.IsDBNull(11) ? null : r.GetFieldValue<DateOnly>(11),
-        LastVisitAt: r.IsDBNull(12) ? null : r.GetDateTime(12),
-        LastComment: r.IsDBNull(13) ? null : r.GetString(13),
-        PrimaryPhone: r.IsDBNull(14) ? null : r.GetString(14),
-        PrimaryContactName: r.IsDBNull(15) ? null : r.GetString(15));
+        CreatedById: r.IsDBNull(8) ? null : r.GetInt64(8),
+        CreatedByName: r.IsDBNull(9) ? null : r.GetString(9),
+        CreatedAt: r.GetDateTime(10),
+        VisitEveryDays: r.GetInt32(11),
+        NextVisitOn: r.IsDBNull(12) ? null : r.GetFieldValue<DateOnly>(12),
+        LastVisitAt: r.IsDBNull(13) ? null : r.GetDateTime(13),
+        LastComment: r.IsDBNull(14) ? null : r.GetString(14),
+        PrimaryPhone: r.IsDBNull(15) ? null : r.GetString(15),
+        PrimaryContactName: r.IsDBNull(16) ? null : r.GetString(16));
 
     public async Task<List<ShopSummary>> ListShopsAsync(CancellationToken ct = default)
     {
@@ -111,19 +112,14 @@ public sealed class Repository
         return list;
     }
 
-    /// <summary>
-    /// Shops to visit today: due or overdue (or never planned), not marked "not active",
-    /// assigned to this agent or to nobody. agentId null = all shops (manager).
-    /// </summary>
-    public async Task<List<ShopSummary>> ListDueShopsAsync(long? agentId, CancellationToken ct = default)
+    /// <summary>Shops to visit today: due or overdue (or never planned) and not marked "not active".</summary>
+    public async Task<List<ShopSummary>> ListDueShopsAsync(CancellationToken ct = default)
     {
         var list = new List<ShopSummary>();
         await using var cmd = _db.CreateCommand(ShopSelect + @"
             WHERE s.status <> 2
-              AND (s.next_visit_on IS NULL OR s.next_visit_on <= @today)
-              AND (@agent::bigint IS NULL OR s.assigned_agent = @agent OR s.assigned_agent IS NULL)");
+              AND (s.next_visit_on IS NULL OR s.next_visit_on <= @today)");
         cmd.Parameters.AddWithValue("today", TodayInTashkent);
-        cmd.Parameters.Add(new NpgsqlParameter("agent", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = Db(agentId) });
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct)) list.Add(ReadShop(r));
         return list;
@@ -156,14 +152,7 @@ public sealed class Repository
                     r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7), r.IsDBNull(8) ? null : $"/photos/{r.GetGuid(8)}"));
         }
 
-        await using (var cmd = _db.CreateCommand(
-            "SELECT s.created_at, a.name FROM shops s LEFT JOIN agents a ON a.telegram_id = s.created_by WHERE s.id = @id"))
-        {
-            cmd.Parameters.AddWithValue("id", id);
-            await using var r = await cmd.ExecuteReaderAsync(ct);
-            await r.ReadAsync(ct);
-            return new ShopDetails(shop, contacts, visits, r.GetDateTime(0), r.IsDBNull(1) ? null : r.GetString(1));
-        }
+        return new ShopDetails(shop, contacts, visits);
     }
 
     /// <summary>Shops closer than <paramref name="meters"/> or with the same phone number.</summary>
@@ -194,8 +183,8 @@ public sealed class Repository
 
         long id;
         await using (var cmd = new NpgsqlCommand(@"
-            INSERT INTO shops (name, latitude, longitude, address, status, notes, photo_id, created_by, assigned_agent, visit_every_days, next_visit_on)
-            VALUES (@name, @lat, @lng, @address, @status, @notes, @photo, @by, @by, @every, @next)
+            INSERT INTO shops (name, latitude, longitude, address, status, notes, photo_id, created_by, visit_every_days, next_visit_on)
+            VALUES (@name, @lat, @lng, @address, @status, @notes, @photo, @by, @every, @next)
             RETURNING id", conn, tx))
         {
             var every = Math.Clamp(req.VisitEveryDays ?? 14, 1, 365);
@@ -227,15 +216,13 @@ public sealed class Repository
         return id;
     }
 
-    /// <summary>Agents may not move a shop to another agent; managers can (canAssign).</summary>
-    public async Task<bool> UpdateShopAsync(long id, UpdateShopRequest req, bool canAssign, CancellationToken ct = default)
+    public async Task<bool> UpdateShopAsync(long id, UpdateShopRequest req, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand($@"
+        await using var cmd = _db.CreateCommand(@"
             UPDATE shops SET
                 name = @name, address = @address, status = @status, notes = @notes,
                 visit_every_days = @every, next_visit_on = @next,
                 latitude = coalesce(@lat, latitude), longitude = coalesce(@lng, longitude),
-                {(canAssign ? "assigned_agent = @assigned," : "")}
                 updated_at = now()
             WHERE id = @id");
         cmd.Parameters.AddWithValue("id", id);
@@ -247,8 +234,6 @@ public sealed class Repository
         cmd.Parameters.Add(new NpgsqlParameter("next", NpgsqlTypes.NpgsqlDbType.Date) { Value = Db(req.NextVisitOn) });
         cmd.Parameters.Add(new NpgsqlParameter("lat", NpgsqlTypes.NpgsqlDbType.Double) { Value = Db(req.Latitude) });
         cmd.Parameters.Add(new NpgsqlParameter("lng", NpgsqlTypes.NpgsqlDbType.Double) { Value = Db(req.Longitude) });
-        if (canAssign)
-            cmd.Parameters.Add(new NpgsqlParameter("assigned", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = Db(req.AssignedAgentId) });
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
@@ -380,8 +365,8 @@ public sealed class Repository
             SELECT a.telegram_id, a.name,
                    (SELECT count(*) FROM visits v WHERE v.agent_id = a.telegram_id AND (v.visited_at AT TIME ZONE 'Asia/Tashkent')::date = @today),
                    (SELECT count(*) FROM visits v WHERE v.agent_id = a.telegram_id AND v.visited_at >= now() - interval '7 days'),
-                   (SELECT count(*) FROM shops s WHERE s.assigned_agent = a.telegram_id),
-                   (SELECT count(*) FROM shops s WHERE s.assigned_agent = a.telegram_id AND s.status <> 2 AND s.next_visit_on < @today)
+                   (SELECT count(*) FROM shops s WHERE s.created_by = a.telegram_id),
+                   (SELECT count(*) FROM shops s WHERE s.created_by = a.telegram_id AND s.created_at >= now() - interval '7 days')
             FROM agents a WHERE a.active ORDER BY a.name");
         cmd.Parameters.AddWithValue("today", TodayInTashkent);
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -390,13 +375,13 @@ public sealed class Repository
         return list;
     }
 
-    /// <summary>Active agents with how many shops are due for them today (for morning reminders).</summary>
+    /// <summary>Active agents with how many shops are due today (for morning reminders).</summary>
     public async Task<List<(Agent Agent, int Due)>> GetDueCountsAsync(CancellationToken ct = default)
     {
         var list = new List<(Agent, int)>();
         await using var cmd = _db.CreateCommand(@"
             SELECT a.telegram_id, a.name, a.phone, a.role, a.language, a.active,
-                   (SELECT count(*) FROM shops s WHERE s.status <> 2 AND s.assigned_agent = a.telegram_id
+                   (SELECT count(*) FROM shops s WHERE s.status <> 2
                       AND (s.next_visit_on IS NULL OR s.next_visit_on <= @today))
             FROM agents a WHERE a.active");
         cmd.Parameters.AddWithValue("today", TodayInTashkent);

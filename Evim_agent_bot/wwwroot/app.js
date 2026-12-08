@@ -318,7 +318,7 @@ function matchesFilter(shop, filter) {
     switch (filter) {
         case "overdue": return visitState(shop) === "overdue"
         case "today": return visitState(shop) === "today"
-        case "mine": return state.me && shop.assignedAgentId === state.me.id
+        case "mine": return state.me && shop.createdById === state.me.id
         case "inactive": return shop.status === 2
         default: return true
     }
@@ -392,13 +392,19 @@ async function renderToday() {
 let map = null
 let objectManager = null
 let myPlacemark = null
+let mapDataKey = "" // redraw only when shops or the filter change
 
-const PRESETS = {
-    overdue: "islands#redDotIcon",
-    today: "islands#orangeDotIcon",
-    planned: "islands#greenDotIcon",
-    inactive: "islands#grayDotIcon",
-}
+const STATE_COLORS = { overdue: "#e53935", today: "#fb8c00", planned: "#2e7d32", inactive: "#9e9e9e" }
+
+// Pin icons: a coloured drop with a white shop sign. Image icons are the fastest kind in Yandex Maps.
+const ICONS = Object.fromEntries(Object.entries(STATE_COLORS).map(([state, color]) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="34" height="44" viewBox="0 0 34 44">
+        <path d="M17 42c-1-1.6-15-16.6-15-25A15 15 0 0 1 32 17c0 9.4-14 24.4-15 26z" fill="${color}" stroke="#fff" stroke-width="2.5"/>
+        <circle cx="17" cy="17" r="10" fill="#fff"/>
+        <path d="M10.5 13.2h13l-1.2-3.2h-10.6z M11 14.6h12v1.2c0 1.2-1 2-2 2s-2-.8-2-2c0 1.2-1 2-2 2s-2-.8-2-2c0 1.2-1 2-2 2s-2-.8-2-2z M12 18.6h10v5.4h-3.4v-3.4h-3.2v3.4H12z" fill="${color}"/>
+    </svg>`
+    return [state, "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)]
+}))
 
 function loadYandexMaps() {
     return new Promise((resolve, reject) => {
@@ -418,10 +424,24 @@ async function initMap() {
         toast("Yandex Maps: " + t("error_network"), true)
         return
     }
-    map = new ymaps.Map("map", { center: [41.31, 69.28], zoom: 11, controls: ["zoomControl", "geolocationControl"] },
-        { suppressMapOpenBlock: true })
-    objectManager = new ymaps.ObjectManager({ clusterize: true, gridSize: 64 })
-    objectManager.clusters.options.set("preset", "islands#invertedDarkBlueClusterIcons")
+    map = new ymaps.Map("map", { center: [41.31, 69.28], zoom: 11, controls: ["zoomControl", "geolocationControl"] }, {
+        suppressMapOpenBlock: true,
+        yandexMapDisablePoiInteractivity: true, // no Yandex POI popups competing with our pins
+        avoidFractionalZoom: false, // smooth pinch zoom
+    })
+    objectManager = new ymaps.ObjectManager({
+        clusterize: true,
+        gridSize: 96, // bigger cells = fewer objects to draw while zooming
+        clusterIconLayout: "default#pieChart", // cluster shows the share of red / orange / green shops
+        clusterIconPieChartRadius: 22,
+        clusterIconPieChartCoreRadius: 15,
+        clusterIconPieChartStrokeWidth: 2,
+        clusterDisableClickZoom: false,
+        clusterHideIconOnBalloonOpen: false,
+        geoObjectOpenBalloonOnClick: false,
+        clusterOpenBalloonOnClick: false,
+        hasHint: true,
+    })
     objectManager.objects.events.add("click", (e) => openShop(e.get("objectId")))
     map.geoObjects.add(objectManager)
     updateMap(true)
@@ -431,20 +451,34 @@ async function initMap() {
 function updateMap(fit = false) {
     if (!objectManager) return
     const shops = state.shops.filter((s) => matchesFilter(s, state.mapFilter))
+    const key = state.mapFilter + "|" + state.today + "|" +
+        shops.map((s) => `${s.id}:${s.latitude}:${s.longitude}:${visitState(s)}:${s.name}`).join(",")
+    if (key === mapDataKey && !fit) return
+    mapDataKey = key
+
     objectManager.removeAll()
     objectManager.add({
         type: "FeatureCollection",
-        features: shops.map((s) => ({
-            type: "Feature",
-            id: s.id,
-            geometry: { type: "Point", coordinates: [s.latitude, s.longitude] },
-            properties: { hintContent: esc(s.name) },
-            options: { preset: PRESETS[visitState(s)] },
-        })),
+        features: shops.map((s) => {
+            const st = visitState(s)
+            return {
+                type: "Feature",
+                id: s.id,
+                geometry: { type: "Point", coordinates: [s.latitude, s.longitude] },
+                properties: { hintContent: esc(s.name) },
+                options: {
+                    iconLayout: "default#image",
+                    iconImageHref: ICONS[st],
+                    iconImageSize: [34, 44],
+                    iconImageOffset: [-17, -44],
+                    iconColor: STATE_COLORS[st], // used by the cluster pie chart
+                },
+            }
+        }),
     })
     if (fit && shops.length) {
         const b = objectManager.getBounds()
-        if (b) map.setBounds(b, { checkZoomRange: true, zoomMargin: 30 })
+        if (b) map.setBounds(b, { checkZoomRange: true, zoomMargin: 40 })
     }
 }
 
@@ -452,7 +486,7 @@ function updateMyPlacemark() {
     if (!map || !state.myPos) return
     const coords = [state.myPos.lat, state.myPos.lng]
     if (!myPlacemark) {
-        myPlacemark = new ymaps.Placemark(coords, {}, { preset: "islands#geolocationIcon", iconColor: "#2563eb" })
+        myPlacemark = new ymaps.Placemark(coords, { hintContent: "📍" }, { preset: "islands#geolocationIcon", iconColor: "#1e88e5", zIndex: 1000 })
         map.geoObjects.add(myPlacemark)
     } else {
         myPlacemark.geometry.setCoordinates(coords)
@@ -487,7 +521,7 @@ async function openShop(id) {
 }
 
 function renderShopSheet() {
-    const { shop, contacts, visits, createdAt, createdByName } = currentShop
+    const { shop, contacts, visits } = currentShop
     const st = visitState(shop)
     const dist = distanceTo(shop)
     openSheet(`
@@ -508,7 +542,7 @@ function renderShopSheet() {
             <div><span>${esc(t("next_visit"))}</span><b class="state-${st}">${esc(nextVisitText(shop))}</b></div>
             <div><span>${esc(t("last_visit"))}</span><b>${shop.lastVisitAt ? esc(formatDateTime(shop.lastVisitAt)) : esc(t("never"))}</b></div>
             <div><span>${esc(t("visit_every"))}</span><b>${esc(t("every_days", { n: shop.visitEveryDays }))}</b></div>
-            <div><span>${esc(t("assigned_agent"))}</span><b>${esc(shop.assignedAgentName || t("nobody"))}</b></div>
+            <div><span>${esc(t("found_by"))}</span><b>${esc(shop.createdByName || "—")}<br><small class="muted">${esc(formatDate(shop.createdAt))}</small></b></div>
         </div>
 
         ${shop.lastComment ? `<div class="note"><span>${esc(t("last_comment"))}</span>${esc(shop.lastComment)}</div>` : ""}
@@ -539,7 +573,6 @@ function renderShopSheet() {
                 ${v.photoUrl ? `<img class="visit-photo" src="${esc(v.photoUrl)}" alt="" loading="lazy">` : ""}
             </div>`).join("") : `<div class="empty">${esc(t("no_visits"))}</div>`}
 
-        <div class="muted small-text">${esc(t("created"))}: ${esc(formatDateTime(createdAt))}${createdByName ? " · " + esc(createdByName) : ""}</div>
         <div class="actions">
             <button class="btn" data-action="edit-shop">${esc(t("edit"))}</button>
             ${state.me.role === "manager" ? `<button class="btn danger" data-action="delete-shop">${esc(t("delete"))}</button>` : ""}
@@ -597,8 +630,6 @@ function renderCheckInForm() {
 
 async function renderEditShopForm() {
     const shop = currentShop.shop
-    const isManager = state.me.role === "manager"
-    if (isManager && !state.agents) state.agents = await api("GET", "/api/admin/agents").catch(() => [])
     openSheet(`
         <h2>${esc(t("edit"))}</h2>
         <form class="form" id="editShopForm">
@@ -610,11 +641,6 @@ async function renderEditShopForm() {
             <label><span>${esc(t("notes"))}</span><textarea name="notes" rows="3" maxlength="2000">${esc(shop.notes || "")}</textarea></label>
             <label><span>${esc(t("visit_every"))}</span><input name="visitEveryDays" type="number" min="1" max="365" value="${shop.visitEveryDays}"></label>
             <label><span>${esc(t("next_visit_date"))}</span><input name="nextVisitOn" type="date" value="${shop.nextVisitOn || ""}"></label>
-            ${isManager ? `<label><span>${esc(t("assigned_agent"))}</span><select name="assignedAgentId">
-                <option value="">${esc(t("nobody"))}</option>
-                ${state.agents.filter((a) => a.active).map((a) =>
-                    `<option value="${a.telegramId}" ${a.telegramId === shop.assignedAgentId ? "selected" : ""}>${esc(a.name || a.telegramId)}</option>`).join("")}
-            </select></label>` : ""}
             <label class="check"><input type="checkbox" name="moveHere"> ${esc(t("use_my_location"))}</label>
             <button class="btn primary block" type="submit">${esc(t("save"))}</button>
         </form>`)
@@ -635,7 +661,6 @@ async function renderEditShopForm() {
                 notes: f.notes.value,
                 visitEveryDays: Number(f.visitEveryDays.value),
                 nextVisitOn: f.nextVisitOn.value || null,
-                assignedAgentId: isManager && f.assignedAgentId.value ? Number(f.assignedAgentId.value) : null,
                 latitude: pos ? pos.lat : null,
                 longitude: pos ? pos.lng : null,
             })
@@ -780,10 +805,10 @@ async function renderAdmin() {
         state.agents = agents
         $("statsTable").innerHTML = `
             <tr><th>${esc(t("stats_agent"))}</th><th>${esc(t("stats_today"))}</th><th>${esc(t("stats_week"))}</th>
-                <th>${esc(t("stats_shops"))}</th><th>${esc(t("stats_overdue"))}</th></tr>
+                <th>${esc(t("stats_found"))}</th><th>${esc(t("stats_found_week"))}</th></tr>
             ${stats.agents.map((a) => `
                 <tr><td>${esc(a.name || a.telegramId)}</td><td>${a.visitsToday}</td><td>${a.visits7Days}</td>
-                    <td>${a.shopsAssigned}</td><td class="${a.shopsOverdue ? "state-overdue" : ""}">${a.shopsOverdue}</td></tr>`).join("")}`
+                    <td>${a.shopsFound}</td><td>${a.shopsFound7Days}</td></tr>`).join("")}`
         $("agentList").innerHTML = agents.map((a) => `
             <div class="row">
                 <div class="row-main">
@@ -889,6 +914,8 @@ async function start() {
     if (tg) {
         tg.ready()
         tg.expand()
+        // Without this, dragging the map down in Telegram pulls the whole app down instead of moving the map.
+        if (tg.disableVerticalSwipes) tg.disableVerticalSwipes()
     }
     state.lang = localStorage.getItem("lang") || (tg && tg.initDataUnsafe.user && tg.initDataUnsafe.user.language_code === "uz" ? "uz" : "ru")
     bindEvents()

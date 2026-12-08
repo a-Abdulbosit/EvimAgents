@@ -13,7 +13,7 @@ window.I18N = {
 
         tab_map: "Карта", tab_today: "Сегодня", tab_shops: "Магазины", tab_add: "Добавить", tab_admin: "Менеджер",
 
-        filter_all: "Все", filter_overdue: "Просрочено", filter_today: "Сегодня", filter_mine: "Мои", filter_inactive: "Неактивные",
+        filter_all: "Все", filter_overdue: "Просрочено", filter_today: "Сегодня", filter_mine: "Мои находки", filter_inactive: "Неактивные",
         legend_overdue: "просрочено / не посещён", legend_today: "сегодня", legend_planned: "по плану", legend_inactive: "неактивен",
 
         today_title: "Маршрут на сегодня",
@@ -69,9 +69,7 @@ window.I18N = {
         edit: "✏️ Изменить",
         delete: "Удалить",
         delete_confirm: "Удалить магазин и всю его историю?",
-        assigned_agent: "Ответственный агент",
-        nobody: "— никто —",
-        created: "Добавлен",
+        found_by: "Нашёл",
         far_away: "⚠️ {n} м от магазина",
 
         outcome: "Результат",
@@ -92,7 +90,7 @@ window.I18N = {
         role_agent: "Агент", role_manager: "Менеджер",
         active: "Активен", inactive: "Отключён",
         disable: "Отключить", enable: "Включить",
-        stats_agent: "Агент", stats_today: "Визиты сегодня", stats_week: "За 7 дней", stats_shops: "Магазины", stats_overdue: "Просрочено",
+        stats_agent: "Агент", stats_today: "Визиты сегодня", stats_week: "За 7 дней", stats_found: "Нашёл магазинов", stats_found_week: "Нашёл за 7 дней",
 
         error: "Ошибка", error_network: "Нет связи с сервером",
         err_name: "Введите название (2–200 символов)",
@@ -114,7 +112,7 @@ window.I18N = {
 
         tab_map: "Xarita", tab_today: "Bugun", tab_shops: "Do'konlar", tab_add: "Qo'shish", tab_admin: "Menejer",
 
-        filter_all: "Hammasi", filter_overdue: "Kechikkan", filter_today: "Bugun", filter_mine: "Meniki", filter_inactive: "Faol emas",
+        filter_all: "Hammasi", filter_overdue: "Kechikkan", filter_today: "Bugun", filter_mine: "Men topganlar", filter_inactive: "Faol emas",
         legend_overdue: "kechikkan / borilmagan", legend_today: "bugun", legend_planned: "rejada", legend_inactive: "faol emas",
 
         today_title: "Bugungi marshrut",
@@ -170,9 +168,7 @@ window.I18N = {
         edit: "✏️ O'zgartirish",
         delete: "O'chirish",
         delete_confirm: "Do'kon va uning butun tarixi o'chirilsinmi?",
-        assigned_agent: "Mas'ul agent",
-        nobody: "— hech kim —",
-        created: "Qo'shilgan",
+        found_by: "Topgan",
         far_away: "⚠️ Do'kondan {n} m",
 
         outcome: "Natija",
@@ -193,7 +189,7 @@ window.I18N = {
         role_agent: "Agent", role_manager: "Menejer",
         active: "Faol", inactive: "O'chirilgan",
         disable: "O'chirish", enable: "Yoqish",
-        stats_agent: "Agent", stats_today: "Bugungi tashriflar", stats_week: "7 kunda", stats_shops: "Do'konlar", stats_overdue: "Kechikkan",
+        stats_agent: "Agent", stats_today: "Bugungi tashriflar", stats_week: "7 kunda", stats_found: "Topgan do'konlar", stats_found_week: "7 kunda topgan",
 
         error: "Xatolik", error_network: "Server bilan aloqa yo'q",
         err_name: "Nomini kiriting (2–200 belgi)",

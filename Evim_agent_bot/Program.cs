@@ -220,7 +220,7 @@ api.MapPut("/shops/{id:long}", async (long id, UpdateShopRequest req, ClaimsPrin
     if (req.VisitEveryDays is < 1 or > 365) return Error("visit_every_days");
     if (req.Latitude is { } lat && req.Longitude is { } lng && !ValidCoords(lat, lng)) return Error("location");
 
-    return await repo.UpdateShopAsync(id, req, user.IsInRole(Roles.Manager), http.RequestAborted)
+    return await repo.UpdateShopAsync(id, req, http.RequestAborted)
         ? Results.Ok()
         : Results.NotFound();
 });
@@ -256,10 +256,9 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
 });
 
 // Today's route: shops due today or overdue, in a short driving order from where the agent is now.
-api.MapGet("/route/today", async (double? lat, double? lng, ClaimsPrincipal user, Repository repo, HttpContext http) =>
+api.MapGet("/route/today", async (double? lat, double? lng, Repository repo, HttpContext http) =>
 {
-    var agentId = user.IsInRole(Roles.Manager) ? null : AgentId(user);
-    var due = await repo.ListDueShopsAsync(agentId, http.RequestAborted);
+    var due = await repo.ListDueShopsAsync(http.RequestAborted);
 
     List<ShopSummary> ordered = due;
     string? routeUrl = null;
