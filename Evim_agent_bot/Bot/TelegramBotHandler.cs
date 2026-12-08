@@ -109,6 +109,22 @@ public sealed class TelegramBotHandler : BackgroundService
             {
                 _log.LogWarning("Could not set the bot menu: {Message}", ex.Message);
             }
+
+            // A preview copy gives its people their own menu button (to the preview). Take it back,
+            // so everyone's button opens this app.
+            try
+            {
+                foreach (var agent in await _repo.ListAgentsAsync(stoppingToken))
+                {
+                    if (!agent.Active) continue;
+                    try { await _bot.SetChatMenuButton(agent.TelegramId, new MenuButtonDefault(), stoppingToken); }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { _log.LogDebug("Menu reset for {Id}: {Message}", agent.TelegramId, ex.Message); }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogWarning("Could not reset chat menu buttons: {Message}", ex.Message);
+            }
         }
 
         if (MiniAppUrl(_options) is { } baseUrl)
