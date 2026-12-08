@@ -817,6 +817,11 @@ async function initMap() {
         addZoneLayers(map, "clusters")
         map.addSource("me", { type: "geojson", data: { type: "FeatureCollection", features: [] } })
         map.addLayer({ id: "me-halo", type: "circle", source: "me", paint: { "circle-radius": 16, "circle-color": "#1e88e5", "circle-opacity": 0.18 } })
+        // ring around the shop opened with "Show on map"
+        map.addSource("focus", { type: "geojson", data: { type: "FeatureCollection", features: [] } })
+        map.addLayer({ id: "focus", type: "circle", source: "focus", paint: {
+            "circle-radius": 26, "circle-color": "#2563eb", "circle-opacity": 0.15,
+            "circle-stroke-width": 3, "circle-stroke-color": "#2563eb", "circle-translate": [0, -20] } }, "pins")
         map.addLayer({ id: "me", type: "circle", source: "me", paint: { "circle-radius": 7, "circle-color": "#1e88e5", "circle-stroke-width": 3, "circle-stroke-color": "#ffffff" } })
 
         map.on("click", "pins", (e) => openShop(e.features[0].properties.id))
@@ -868,6 +873,26 @@ function fitNear(shops, first) {
     near.forEach((s) => b.extend([s.longitude, s.latitude]))
     if (state.myPos && near.length < 3) b.extend([state.myPos.lng, state.myPos.lat])
     map.fitBounds(b, { padding: 60, maxZoom: 15, duration: first ? 0 : 500 })
+}
+
+// From a shop card: go to the map and fly to the shop, with a ring around its pin.
+function showOnMap(shop) {
+    closeSheet()
+    if (!matchesFilter(shop, state.mapFilter)) {
+        state.mapFilter = "all"
+        renderChips()
+        updateMap()
+    }
+    showView("map")
+    if (!map) return
+    const go = () => {
+        map.resize()
+        if (map.getSource("focus"))
+            map.getSource("focus").setData({ type: "Point", coordinates: [shop.longitude, shop.latitude] })
+        map.flyTo({ center: [shop.longitude, shop.latitude], zoom: Math.max(map.getZoom(), 17), duration: 900 })
+    }
+    if (map.loaded()) go()
+    else map.once("idle", go)
 }
 
 function updateMyPlacemark() {
@@ -969,6 +994,7 @@ function renderShopSheet() {
             <button class="btn primary big" data-action="checkin">${IC.camera}${esc(t("check_in"))}</button>
             <button class="btn big" data-action="route">${IC.route}${esc(t("route"))}</button>
         </div>
+        <button class="btn block" data-action="show-on-map">${IC.pin}${esc(t("show_on_map"))}</button>
 
         <div class="facts">
             <div><span>${esc(t("next_visit"))}</span><b class="state-${st}">${esc(nextVisitText(shop))}</b></div>
@@ -1286,6 +1312,7 @@ async function onSheetClick(event) {
     switch (el.dataset.action) {
         case "checkin": return startCheckIn()
         case "route": return openLink(routeUrl(shop))
+        case "show-on-map": return showOnMap(shop)
         case "edit-shop": return renderEditShopForm()
         case "add-contact": return renderContactForm(null)
         case "edit-contact":
