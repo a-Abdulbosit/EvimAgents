@@ -30,6 +30,18 @@ public sealed class AppOptions
     /// <summary>REMINDER_HOUR: hour (Tashkent time, 0-23) for the morning "visits today" message. -1 turns it off. Default 8.</summary>
     public int ReminderHour { get; init; } = 8;
 
+    /// <summary>
+    /// PREVIEW_ONLY_FOR: comma separated Telegram ids. When set, this copy of the app is a private preview:
+    /// only these people can log in, the bot is left alone (another app answers it) and only these
+    /// people get the Mini App button in their chat with the bot. No reminders are sent.
+    /// </summary>
+    public HashSet<long> PreviewOnlyFor { get; init; } = new();
+
+    public bool IsPreview => PreviewOnlyFor.Count > 0;
+
+    /// <summary>LEGACY_SYNC: "true" copies shops and visits added in the old app (market_locations) every 10 minutes. On by default in preview mode.</summary>
+    public bool LegacySync { get; init; }
+
     public static AppOptions FromConfiguration(IConfiguration config)
     {
         string? Get(string key) => string.IsNullOrWhiteSpace(config[key]) ? null : config[key]!.Trim();
@@ -50,6 +62,8 @@ public sealed class AppOptions
             ManagerIds = ParseIds(Get("MANAGER_TELEGRAM_IDS")),
             YandexMapsApiKey = Get("YANDEX_MAPS_API_KEY"),
             ReminderHour = int.TryParse(Get("REMINDER_HOUR"), out var h) && h is >= -1 and <= 23 ? h : 8,
+            PreviewOnlyFor = ParseIds(Get("PREVIEW_ONLY_FOR")),
+            LegacySync = Get("LEGACY_SYNC") is { } sync ? sync.Equals("true", StringComparison.OrdinalIgnoreCase) : ParseIds(Get("PREVIEW_ONLY_FOR")).Count > 0,
         };
     }
 

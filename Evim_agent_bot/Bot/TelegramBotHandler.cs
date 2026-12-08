@@ -56,8 +56,41 @@ public sealed class TelegramBotHandler : BackgroundService
             ? new InlineKeyboardMarkup(InlineKeyboardButton.WithWebApp(BotText.Get("open_app", lang), new WebAppInfo { Url = url }))
             : null;
 
+    /// <summary>
+    /// Private preview: another app answers the bot, so we neither poll nor set a webhook. We only give
+    /// the preview people a Mini App button in their own chat with the bot.
+    /// </summary>
+    private async Task StartPreviewAsync(CancellationToken ct)
+    {
+        if (MiniAppUrl(_options) is not { } appUrl)
+        {
+            _log.LogWarning("Preview mode needs PUBLIC_URL for the Mini App button");
+            return;
+        }
+        foreach (var chatId in _options.PreviewOnlyFor)
+        {
+            try
+            {
+                await _bot.SetChatMenuButton(chatId,
+                    new MenuButtonWebApp { Text = "Evim (new)", WebApp = new WebAppInfo { Url = appUrl } },
+                    cancellationToken: ct);
+                _log.LogInformation("Preview: Mini App button set for chat {ChatId}", chatId);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogWarning("Preview: could not set the button for chat {ChatId}: {Message}", chatId, ex.Message);
+            }
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (_options.IsPreview)
+        {
+            await StartPreviewAsync(stoppingToken);
+            return;
+        }
+
         if (MiniAppUrl(_options) is { } appUrl)
         {
             try
@@ -80,6 +113,7 @@ public sealed class TelegramBotHandler : BackgroundService
 
         if (MiniAppUrl(_options) is { } baseUrl)
         {
+            // (preview copies never get here: they must not take the bot's updates away from the main app)
             // Webhook mode: Telegram calls us, which also wakes the service if the host put it to sleep.
             while (!stoppingToken.IsCancellationRequested)
             {

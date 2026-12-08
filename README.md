@@ -24,8 +24,9 @@ All settings are environment variables. Never put them in code or commit them.
 | `MANAGER_TELEGRAM_IDS` | recommended | Comma separated Telegram user ids that are always managers |
 | `ADMIN_PASSWORD` | optional | Password for managers who open the site in a normal browser. Empty turns password login off |
 | `AGENT_TELEGRAM_IDS` | optional | Comma separated Telegram user ids added as agents at start-up. Managers can also add agents in the app |
-| `YANDEX_MAPS_API_KEY` | recommended | Key for the Yandex Maps JavaScript API |
 | `REMINDER_HOUR` | optional | Hour (Tashkent time) of the morning reminder. Default 8, `-1` turns it off |
+| `PREVIEW_ONLY_FOR` | optional | Telegram ids. Makes this copy a private preview: only these people can log in, the bot is not touched (another app answers it), and only they get the Mini App button |
+| `LEGACY_SYNC` | optional | `true` copies shops and visits added in the old app (`market_locations`) every 10 minutes. On by default in preview mode |
 
 A user who is not allowed gets their Telegram ID from the bot, so a manager can add them in the app (Manager tab).
 
@@ -47,3 +48,5 @@ table (shops, phone numbers, notes, photos, last visit). `market_locations` itse
 ## Tech
 
 .NET 10, ASP.NET Core minimal API, Npgsql, Telegram.Bot, Yandex Maps 2.1. Plain HTML/CSS/JS front end, no build step.
+
+The map is MapLibre GL (bundled in `wwwroot/lib`, BSD licence) with free OpenFreeMap tiles; routes open in Yandex Maps.

@@ -31,6 +31,7 @@ builder.Services.AddSingleton<ITelegramBotClient>(_ => new TelegramBotClient(opt
 builder.Services.AddSingleton<TelegramBotHandler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TelegramBotHandler>());
 builder.Services.AddHostedService<ReminderService>();
+builder.Services.AddHostedService<LegacySyncService>();
 
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase);
 builder.Services.AddProblemDetails();
@@ -91,8 +92,10 @@ app.UseResponseCompression();
 app.UseDefaultFiles();
 app.UseStaticFiles(new StaticFileOptions
 {
-    // Files are small; always check for a newer version so a deploy shows up at once.
-    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache",
+    // App files: always check for a newer version so a deploy shows up at once.
+    // lib/ holds pinned third-party files (the map library): cache them for a year.
+    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl =
+        ctx.Context.Request.Path.StartsWithSegments("/lib") ? "public, max-age=31536000, immutable" : "no-cache",
 });
 app.UseRateLimiter();
 app.UseAuthentication();
@@ -187,14 +190,17 @@ api.MapPut("/me/language", async (LanguageRequest req, ClaimsPrincipal user, Rep
 });
 
 // All shops, for the map and the list.
-api.MapGet("/shops", async (Repository repo, HttpContext http) =>
+api.MapGet("/shops", async (ClaimsPrincipal user, Repository repo, HttpContext http) =>
 {
     http.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(new { today = Repository.TodayInTashkent, shops = await repo.ListShopsAsync(http.RequestAborted) });
+    var shops = await repo.ListShopsAsync(http.RequestAborted);
+    return Results.Ok(new { today = Repository.TodayInTashkent, shops = ForViewer(shops, user) });
 });
 
-api.MapGet("/shops/{id:long}", async (long id, Repository repo, HttpContext http) =>
-    await repo.GetShopAsync(id, http.RequestAborted) is { } shop ? Results.Ok(shop) : Results.NotFound());
+api.MapGet("/shops/{id:long}", async (long id, ClaimsPrincipal user, Repository repo, HttpContext http) =>
+    await repo.GetShopAsync(id, http.RequestAborted) is { } shop
+        ? Results.Ok(shop with { Shop = ForViewer([shop.Shop], user)[0] })
+        : Results.NotFound());
 
 api.MapPost("/shops", async (CreateShopRequest req, ClaimsPrincipal user, Repository repo, HttpContext http) =>
 {
@@ -206,7 +212,7 @@ api.MapPost("/shops", async (CreateShopRequest req, ClaimsPrincipal user, Reposi
     if (!req.Force)
     {
         var duplicates = await repo.FindDuplicatesAsync(req.Latitude, req.Longitude, req.Contact?.Phone, 50, http.RequestAborted);
-        if (duplicates.Count > 0) return Results.Conflict(new { error = "duplicates", duplicates });
+        if (duplicates.Count > 0) return Results.Conflict(new { error = "duplicates", duplicates = ForViewer(duplicates, user) });
     }
 
     var id = await repo.CreateShopAsync(req, AgentId(user), http.RequestAborted);
@@ -220,7 +226,7 @@ api.MapPut("/shops/{id:long}", async (long id, UpdateShopRequest req, ClaimsPrin
     if (req.VisitEveryDays is < 1 or > 365) return Error("visit_every_days");
     if (req.Latitude is { } lat && req.Longitude is { } lng && !ValidCoords(lat, lng)) return Error("location");
 
-    return await repo.UpdateShopAsync(id, req, http.RequestAborted)
+    return await repo.UpdateShopAsync(id, req, AgentId(user), http.RequestAborted)
         ? Results.Ok()
         : Results.NotFound();
 });
@@ -239,6 +245,7 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
 {
     var outcome = req.Outcome ?? VisitOutcomes.Visited;
     if (!VisitOutcomes.All.Contains(outcome)) return Error("outcome");
+    if (req.PhotoId is null) return Error("photo_required"); // proof the agent was really there
     if (req.Comment is { Length: > 2000 }) return Error("comment");
     if (req.NextVisitOn is { } next && (next < Repository.TodayInTashkent || next > Repository.TodayInTashkent.AddDays(365)))
         return Error("next_visit_on");
@@ -256,7 +263,7 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
 });
 
 // Today's route: shops due today or overdue, in a short driving order from where the agent is now.
-api.MapGet("/route/today", async (double? lat, double? lng, Repository repo, HttpContext http) =>
+api.MapGet("/route/today", async (double? lat, double? lng, ClaimsPrincipal user, Repository repo, HttpContext http) =>
 {
     var due = await repo.ListDueShopsAsync(http.RequestAborted);
 
@@ -272,7 +279,7 @@ api.MapGet("/route/today", async (double? lat, double? lng, Repository repo, Htt
         ordered = due.OrderBy(s => s.NextVisitOn ?? DateOnly.MinValue).ToList();
     }
 
-    return Results.Ok(new { today = Repository.TodayInTashkent, shops = ordered, routeUrl });
+    return Results.Ok(new { today = Repository.TodayInTashkent, shops = ForViewer(ordered, user), routeUrl });
 });
 
 api.MapPost("/photos", async (IFormFile file, Repository repo, HttpContext http) =>
@@ -318,6 +325,19 @@ admin.MapGet("/stats", async (Repository repo, HttpContext http) =>
 admin.MapDelete("/shops/{id:long}", async (long id, Repository repo, HttpContext http) =>
     await repo.DeleteShopAsync(id, http.RequestAborted) ? Results.Ok() : Results.NotFound());
 
+// Delete several shops at once (clearing test entries). The app asks the manager to confirm the names first.
+admin.MapPost("/shops/delete", async (DeleteShopsRequest req, Repository repo, HttpContext http) =>
+{
+    var ids = (req.Ids ?? []).Distinct().ToArray();
+    if (ids.Length is 0 or > 500) return Error("ids");
+    return Results.Ok(new { deleted = await repo.DeleteShopsAsync(ids, http.RequestAborted) });
+});
+
+// Where the shop stood before its last move: the last logged move, or for old shops the place
+// saved by the old bot. Lets a manager undo a move made by mistake.
+admin.MapGet("/shops/{id:long}/previous-location", async (long id, Repository repo, HttpContext http) =>
+    await repo.GetPreviousLocationAsync(id, http.RequestAborted) is { } loc ? Results.Ok(loc) : Results.NoContent());
+
 app.Run();
 
 // =====================================================================================
@@ -326,6 +346,12 @@ app.Run();
 
 static long? AgentId(ClaimsPrincipal user) =>
     long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
+
+// Who found a shop is for managers only; agents don't see it.
+static List<ShopSummary> ForViewer(IEnumerable<ShopSummary> shops, ClaimsPrincipal user) =>
+    user.IsInRole(Roles.Manager)
+        ? shops.ToList()
+        : shops.Select(s => s with { CreatedById = null, CreatedByName = null }).ToList();
 
 static object MeResponse(long? id, string name, string role, string language) =>
     new { id, name, role, language };

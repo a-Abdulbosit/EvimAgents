@@ -16,6 +16,27 @@ const state = {
     listFilter: "all",
     search: "",
     agents: null, // manager only
+    addPhoto: null, // File picked in the add-shop form
+    visitPhoto: null, // File taken for the check-in being filled in
+    addPos: null, // place picked on the map for a new shop
+    selecting: false, // manager: choosing shops to delete
+    selected: new Set(),
+}
+
+// Small line icons (stroke uses currentColor).
+const IC = {
+    check: '<svg class="ic" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>',
+    route: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 2 4 21l8-4 8 4z"/></svg>',
+    phone: '<svg class="ic" viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg>',
+    edit: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m14 6 4 4"/></svg>',
+    trash: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+    pin: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></svg>',
+    camera: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+    plus: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    shop: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 9 5.5 4h13L20 9"/><path d="M4 9c0 1.7 1.3 3 3 3s2.7-1.3 2.7-3c0 1.7 1.2 3 2.3 3s2.3-1.3 2.3-3c0 1.7 1.3 3 2.7 3s3-1.3 3-3"/><path d="M5 12v8h14v-8"/></svg>',
+    clock: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    eye_off: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/></svg>',
+    flag: '<svg class="ic" viewBox="0 0 24 24"><path d="M5 21V4h11l-1.5 4L16 12H5"/></svg>',
 }
 
 // ---------------------------------------------------------------- helpers
@@ -114,6 +135,17 @@ function formatDateTime(iso) {
     })
 }
 
+// Date (yyyy-mm-dd) in Tashkent (UTC+5, no daylight saving) of a UTC timestamp.
+function tashkentDate(iso) {
+    if (!iso) return null
+    const d = new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z")
+    return new Date(d.getTime() + 5 * 3600000).toISOString().slice(0, 10)
+}
+
+function visitedToday(shop) {
+    return tashkentDate(shop.lastVisitAt) === state.today
+}
+
 function distanceM(lat1, lng1, lat2, lng2) {
     const R = 6371000, rad = (x) => (x * Math.PI) / 180
     const a = Math.sin(rad(lat2 - lat1) / 2) ** 2 +
@@ -184,7 +216,7 @@ function applyLanguage() {
     document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)))
     document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => (el.placeholder = t(el.dataset.i18nPlaceholder)))
     $("langToggle").textContent = state.lang === "ru" ? "UZ" : "RU"
-    $("topbarTitle").textContent = state.me ? state.me.name || t("app_title") : t("app_title")
+    $("topbarTitle").textContent = state.me && state.me.name ? t("hello", { name: state.me.name }) : t("app_title")
 
     const statusSelect = document.querySelector("#addForm select[name=status]")
     statusSelect.innerHTML = [0, 1, 2].map((s) => `<option value="${s}">${esc(t("status_" + s))}</option>`).join("")
@@ -196,6 +228,7 @@ function applyLanguage() {
 
     renderChips()
     renderLegend()
+    if (state.today) updateMapPill()
     renderCurrentView()
 }
 
@@ -259,7 +292,9 @@ async function loadShops() {
     state.today = data.today
     state.shops = data.shops
     updateMap()
+    updateMapPill()
     if (state.view === "shops") renderShopList()
+    if (state.view === "today") renderSummary()
 }
 
 function watchPosition() {
@@ -305,20 +340,22 @@ function showView(view) {
 
 function renderCurrentView() {
     if (!state.today) return
-    if (state.view === "map" && map) map.container.fitToViewport()
+    if (state.view === "map" && map) map.resize()
     if (state.view === "today") renderToday()
     if (state.view === "shops") renderShopList()
     if (state.view === "add") showAddLocation()
     if (state.view === "admin") renderAdmin()
 }
 
-const FILTERS = ["all", "overdue", "today", "mine", "inactive"]
+const FILTERS = ["all", "overdue", "today", "visited", "never", "inactive"]
 
 function matchesFilter(shop, filter) {
     switch (filter) {
         case "overdue": return visitState(shop) === "overdue"
         case "today": return visitState(shop) === "today"
-        case "mine": return state.me && shop.createdById === state.me.id
+        case "due": return ["overdue", "today"].includes(visitState(shop))
+        case "visited": return visitedToday(shop)
+        case "never": return !shop.lastVisitAt && shop.status !== 2
         case "inactive": return shop.status === 2
         default: return true
     }
@@ -331,6 +368,38 @@ function renderChips() {
     }
 }
 
+function counts() {
+    let visited = 0, left = 0, never = 0, inactive = 0
+    for (const s of state.shops) {
+        if (visitedToday(s)) visited++
+        const st = visitState(s)
+        if (st === "inactive") inactive++
+        else if (st === "overdue" || st === "today") left++
+        if (!s.lastVisitAt && s.status !== 2) never++
+    }
+    return { visited, left, never, inactive, total: state.shops.length }
+}
+
+// Agent's day at a glance; a tap opens the matching list.
+function renderSummary() {
+    const c = counts()
+    const card = (key, filter, n, cls, icon) =>
+        `<button type="button" class="sum-card ${cls}" data-sum-filter="${filter}">
+            <span class="sum-ic">${icon}</span><b>${n}</b><span>${esc(t(key))}</span></button>`
+    $("summary").innerHTML =
+        card("sum_visited", "visited", c.visited, "green", IC.check) +
+        card("sum_left", "due", c.left, "orange", IC.clock) +
+        card("sum_never", "never", c.never, "red", IC.flag) +
+        card("sum_inactive", "inactive", c.inactive, "gray", IC.eye_off) +
+        `<div class="sum-total muted">${esc(t("sum_total", { n: c.total }))}</div>`
+}
+
+function updateMapPill() {
+    const c = counts()
+    $("mapPill").hidden = !state.today
+    $("mapPill").innerHTML = `${IC.check}<span>${esc(t("map_today", { done: c.visited, left: c.left }))}</span>`
+}
+
 function renderLegend() {
     $("mapLegend").innerHTML = ["overdue", "today", "planned", "inactive"]
         .map((s) => `<span><i class="dot ${s}"></i>${esc(t("legend_" + s))}</span>`).join("")
@@ -340,14 +409,15 @@ function shopRow(shop, extra = "") {
     const dist = distanceTo(shop)
     const st = visitState(shop)
     return `
-        <div class="row" data-shop="${shop.id}">
-            <i class="dot ${st}"></i>
+        <div class="row ${state.selecting && state.selected.has(shop.id) ? "selected" : ""}" ${state.selecting && !extra ? `data-select="${shop.id}"` : `data-shop="${shop.id}"`}>
+            ${state.selecting && !extra ? `<span class="check-box">${IC.check}</span>` : ""}
+            <span class="avatar ${st}">${visitedToday(shop) ? IC.check : IC.shop}</span>
             <div class="row-main">
                 <div class="row-title">${extra}${esc(shop.name)}</div>
                 <div class="row-sub">${esc(nextVisitText(shop))}${dist != null ? " · " + esc(formatDistance(dist)) : ""}</div>
                 ${shop.lastComment ? `<div class="row-comment">💬 ${esc(shop.lastComment)}</div>` : ""}
             </div>
-            ${shop.primaryPhone ? `<a class="icon-btn" href="tel:${esc(shop.primaryPhone)}" data-stop>📞</a>` : ""}
+            ${shop.primaryPhone ? `<a class="icon-btn" href="tel:${esc(shop.primaryPhone)}" data-stop>${IC.phone}</a>` : ""}
         </div>`
 }
 
@@ -366,9 +436,45 @@ function renderShopList() {
     $("shopList").innerHTML = list.length
         ? list.slice(0, 300).map((s) => shopRow(s)).join("")
         : `<div class="empty">${esc(t("nothing_found"))}</div>`
+    state.visibleList = list.slice(0, 300)
+    renderBulkBar()
+}
+
+// ---------------------------------------------------------------- manager: delete several shops
+
+function renderBulkBar() {
+    $("selectBtn").hidden = !(state.me && state.me.role === "manager") || state.selecting
+    $("bulkBar").hidden = !state.selecting
+    $("bulkDelete").textContent = t("delete_selected", { n: state.selected.size })
+    $("bulkDelete").disabled = state.selected.size === 0
+}
+
+function setSelecting(on) {
+    state.selecting = on
+    state.selected.clear()
+    renderShopList()
+}
+
+async function deleteSelected() {
+    const shops = state.shops.filter((s) => state.selected.has(s.id))
+    if (!shops.length) return
+    const names = shops.slice(0, 15).map((s) => "• " + s.name).join("\n") + (shops.length > 15 ? `\n… +${shops.length - 15}` : "")
+    if (!(await confirmAsync(t("delete_many_confirm", { n: shops.length }) + "\n\n" + names))) return
+    try {
+        const res = await api("POST", "/api/admin/shops/delete", { ids: shops.map((s) => s.id) })
+        haptic()
+        toast(t("deleted_n", { n: res.deleted }))
+        state.selecting = false
+        state.selected.clear()
+        await loadShops()
+        renderShopList()
+    } catch (e) {
+        toast(e.message, true)
+    }
 }
 
 async function renderToday() {
+    renderSummary()
     const pos = state.myPos
     const qs = pos ? `?lat=${pos.lat}&lng=${pos.lng}` : ""
     try {
@@ -388,114 +494,249 @@ async function renderToday() {
 }
 
 // ---------------------------------------------------------------- map
+// MapLibre GL draws the map on the phone's GPU, so pinch zoom and panning stay smooth.
+// Tiles: OpenFreeMap (free, no key). Routes still open in Yandex Maps.
+
+const MAP_STYLE = "https://tiles.openfreemap.org/styles/liberty"
+const TASHKENT = [69.28, 41.31] // [lng, lat]
 
 let map = null
-let objectManager = null
-let myPlacemark = null
 let mapDataKey = "" // redraw only when shops or the filter change
 
 const STATE_COLORS = { overdue: "#e53935", today: "#fb8c00", planned: "#2e7d32", inactive: "#9e9e9e" }
 
-// Pin icons: a coloured drop with a white shop sign. Image icons are the fastest kind in Yandex Maps.
-const ICONS = Object.fromEntries(Object.entries(STATE_COLORS).map(([state, color]) => {
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="34" height="44" viewBox="0 0 34 44">
+// Pin: a coloured drop with a white shop sign; drawn at 2x for sharp phone screens.
+function pinSvg(color) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="68" height="88" viewBox="0 0 34 44">
         <path d="M17 42c-1-1.6-15-16.6-15-25A15 15 0 0 1 32 17c0 9.4-14 24.4-15 26z" fill="${color}" stroke="#fff" stroke-width="2.5"/>
         <circle cx="17" cy="17" r="10" fill="#fff"/>
         <path d="M10.5 13.2h13l-1.2-3.2h-10.6z M11 14.6h12v1.2c0 1.2-1 2-2 2s-2-.8-2-2c0 1.2-1 2-2 2s-2-.8-2-2c0 1.2-1 2-2 2s-2-.8-2-2z M12 18.6h10v5.4h-3.4v-3.4h-3.2v3.4H12z" fill="${color}"/>
     </svg>`
-    return [state, "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)]
-}))
+}
 
-function loadYandexMaps() {
+function loadImage(svg) {
     return new Promise((resolve, reject) => {
-        const s = document.createElement("script")
-        const key = state.options.yandexMapsApiKey ? `&apikey=${encodeURIComponent(state.options.yandexMapsApiKey)}` : ""
-        s.src = `https://api-maps.yandex.ru/2.1/?lang=${state.lang === "uz" ? "uz_UZ" : "ru_RU"}${key}`
-        s.onload = () => window.ymaps.ready(resolve)
-        s.onerror = reject
-        document.head.appendChild(s)
+        const img = new Image(68, 88)
+        img.onload = () => resolve(img)
+        img.onerror = reject
+        img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)
     })
+}
+
+async function addPinImages(m) {
+    await Promise.all(Object.entries(STATE_COLORS).map(async ([st, color]) => {
+        if (!m.hasImage("pin-" + st)) m.addImage("pin-" + st, await loadImage(pinSvg(color)), { pixelRatio: 2 })
+    }))
+}
+
+function newMap(container, options = {}) {
+    const m = new maplibregl.Map({
+        container,
+        style: MAP_STYLE,
+        center: TASHKENT,
+        zoom: 11,
+        attributionControl: { compact: true },
+        dragRotate: false,
+        pitchWithRotate: false,
+        touchPitch: false,
+        renderWorldCopies: false,
+        fadeDuration: 0,
+        ...options,
+    })
+    m.touchZoomRotate.disableRotation()
+    return m
+}
+
+// "Where am I": Telegram's own location service when the app runs in Telegram (works where the
+// browser API is blocked), otherwise the browser.
+function locateOnce() {
+    return new Promise((resolve) => {
+        const lm = tg && tg.LocationManager
+        const viaBrowser = () => getPositionOnce().then(resolve)
+        if (!lm || !lm.init) return viaBrowser()
+        const ask = () => {
+            if (!lm.isLocationAvailable) return viaBrowser()
+            lm.getLocation((loc) => {
+                if (!loc) {
+                    if (lm.isAccessRequested && !lm.isAccessGranted) toast(t("err_location_access"), true)
+                    return viaBrowser()
+                }
+                state.myPos = { lat: loc.latitude, lng: loc.longitude }
+                updateMyPlacemark()
+                resolve(state.myPos)
+            })
+        }
+        if (lm.isInited) ask()
+        else lm.init(ask)
+    })
+}
+
+function locateButton(onClick) {
+    const div = document.createElement("div")
+    div.className = "maplibregl-ctrl maplibregl-ctrl-group"
+    div.innerHTML = `<button type="button" class="locate-btn" title="${esc(t("where_am_i"))}">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>`
+    div.firstElementChild.addEventListener("click", async (e) => {
+        const btn = e.currentTarget
+        btn.classList.add("busy")
+        const pos = await locateOnce()
+        btn.classList.remove("busy")
+        if (pos) onClick(pos)
+        else toast(t("err_location"), true)
+    })
+    return { onAdd: () => div, onRemove: () => div.remove() }
 }
 
 async function initMap() {
-    try {
-        await loadYandexMaps()
-    } catch {
-        toast("Yandex Maps: " + t("error_network"), true)
+    if (!window.maplibregl) {
+        toast(t("map_failed"), true)
         return
     }
-    map = new ymaps.Map("map", { center: [41.31, 69.28], zoom: 11, controls: ["zoomControl", "geolocationControl"] }, {
-        suppressMapOpenBlock: true,
-        yandexMapDisablePoiInteractivity: true, // no Yandex POI popups competing with our pins
-        avoidFractionalZoom: false, // smooth pinch zoom
+    map = newMap("map")
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right")
+    map.addControl(locateButton((pos) => map.easeTo({ center: [pos.lng, pos.lat], zoom: Math.max(map.getZoom(), 15), duration: 600 })), "top-right")
+    map.on("load", async () => {
+        await addPinImages(map)
+        map.addSource("shops", {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+            cluster: true,
+            clusterRadius: 44,
+            clusterMaxZoom: 14,
+            // Per cluster: how many shops of each state, so the circle can show the most urgent colour.
+            clusterProperties: {
+                overdue: ["+", ["case", ["==", ["get", "st"], "overdue"], 1, 0]],
+                today: ["+", ["case", ["==", ["get", "st"], "today"], 1, 0]],
+                planned: ["+", ["case", ["==", ["get", "st"], "planned"], 1, 0]],
+            },
+        })
+        map.addLayer({
+            id: "clusters", type: "circle", source: "shops", filter: ["has", "point_count"],
+            paint: {
+                "circle-color": ["case",
+                    [">", ["get", "overdue"], 0], STATE_COLORS.overdue,
+                    [">", ["get", "today"], 0], STATE_COLORS.today,
+                    [">", ["get", "planned"], 0], STATE_COLORS.planned,
+                    STATE_COLORS.inactive],
+                "circle-radius": ["step", ["get", "point_count"], 16, 10, 20, 50, 25, 200, 30],
+                "circle-stroke-width": 3,
+                "circle-stroke-color": "#ffffff",
+            },
+        })
+        map.addLayer({
+            id: "cluster-count", type: "symbol", source: "shops", filter: ["has", "point_count"],
+            layout: { "text-field": ["get", "point_count_abbreviated"], "text-size": 13, "text-font": ["Noto Sans Bold"], "text-allow-overlap": true },
+            paint: { "text-color": "#ffffff" },
+        })
+        map.addLayer({
+            id: "pins", type: "symbol", source: "shops", filter: ["!", ["has", "point_count"]],
+            layout: {
+                "icon-image": ["concat", "pin-", ["get", "st"]],
+                "icon-anchor": "bottom",
+                "icon-allow-overlap": true,
+                "symbol-sort-key": ["match", ["get", "st"], "overdue", 3, "today", 2, "planned", 1, 0],
+                "text-field": ["step", ["zoom"], "", 15, ["get", "name"]],
+                "text-font": ["Noto Sans Regular"],
+                "text-size": 12,
+                "text-anchor": "top",
+                "text-offset": [0, 0.2],
+                "text-optional": true,
+            },
+            paint: { "text-color": "#1f2937", "text-halo-color": "#ffffff", "text-halo-width": 1.5 },
+        })
+        map.addSource("me", { type: "geojson", data: { type: "FeatureCollection", features: [] } })
+        map.addLayer({ id: "me-halo", type: "circle", source: "me", paint: { "circle-radius": 16, "circle-color": "#1e88e5", "circle-opacity": 0.18 } })
+        map.addLayer({ id: "me", type: "circle", source: "me", paint: { "circle-radius": 7, "circle-color": "#1e88e5", "circle-stroke-width": 3, "circle-stroke-color": "#ffffff" } })
+
+        map.on("click", "pins", (e) => openShop(e.features[0].properties.id))
+        map.on("click", "clusters", async (e) => {
+            const f = e.features[0]
+            const zoom = await map.getSource("shops").getClusterExpansionZoom(f.properties.cluster_id)
+            map.easeTo({ center: f.geometry.coordinates, zoom, duration: 500 })
+        })
+        for (const layer of ["pins", "clusters"]) {
+            map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"))
+            map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""))
+        }
+        updateMap(true)
+        updateMyPlacemark()
     })
-    objectManager = new ymaps.ObjectManager({
-        clusterize: true,
-        gridSize: 96, // bigger cells = fewer objects to draw while zooming
-        clusterIconLayout: "default#pieChart", // cluster shows the share of red / orange / green shops
-        clusterIconPieChartRadius: 22,
-        clusterIconPieChartCoreRadius: 15,
-        clusterIconPieChartStrokeWidth: 2,
-        clusterDisableClickZoom: false,
-        clusterHideIconOnBalloonOpen: false,
-        geoObjectOpenBalloonOnClick: false,
-        clusterOpenBalloonOnClick: false,
-        hasHint: true,
-    })
-    objectManager.objects.events.add("click", (e) => openShop(e.get("objectId")))
-    map.geoObjects.add(objectManager)
-    updateMap(true)
-    updateMyPlacemark()
 }
 
 function updateMap(fit = false) {
-    if (!objectManager) return
+    if (!map || !map.getSource("shops")) return
     const shops = state.shops.filter((s) => matchesFilter(s, state.mapFilter))
     const key = state.mapFilter + "|" + state.today + "|" +
         shops.map((s) => `${s.id}:${s.latitude}:${s.longitude}:${visitState(s)}:${s.name}`).join(",")
     if (key === mapDataKey && !fit) return
     mapDataKey = key
 
-    objectManager.removeAll()
-    objectManager.add({
+    map.getSource("shops").setData({
         type: "FeatureCollection",
-        features: shops.map((s) => {
-            const st = visitState(s)
-            return {
-                type: "Feature",
-                id: s.id,
-                geometry: { type: "Point", coordinates: [s.latitude, s.longitude] },
-                properties: { hintContent: esc(s.name) },
-                options: {
-                    iconLayout: "default#image",
-                    iconImageHref: ICONS[st],
-                    iconImageSize: [34, 44],
-                    iconImageOffset: [-17, -44],
-                    iconColor: STATE_COLORS[st], // used by the cluster pie chart
-                },
-            }
-        }),
+        features: shops.map((s) => ({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [s.longitude, s.latitude] },
+            properties: { id: s.id, st: visitState(s), name: s.name },
+        })),
     })
     if (fit && shops.length) {
-        const b = objectManager.getBounds()
-        if (b) map.setBounds(b, { checkZoomRange: true, zoomMargin: 40 })
+        const b = new maplibregl.LngLatBounds()
+        shops.forEach((s) => b.extend([s.longitude, s.latitude]))
+        map.fitBounds(b, { padding: 50, maxZoom: 15, duration: 0 })
     }
 }
 
 function updateMyPlacemark() {
-    if (!map || !state.myPos) return
-    const coords = [state.myPos.lat, state.myPos.lng]
-    if (!myPlacemark) {
-        myPlacemark = new ymaps.Placemark(coords, { hintContent: "📍" }, { preset: "islands#geolocationIcon", iconColor: "#1e88e5", zIndex: 1000 })
-        map.geoObjects.add(myPlacemark)
-    } else {
-        myPlacemark.geometry.setCoordinates(coords)
-    }
+    if (!map || !state.myPos || !map.getSource("me")) return
+    map.getSource("me").setData({ type: "Point", coordinates: [state.myPos.lng, state.myPos.lat] })
+}
+
+// Pick a place: drag the map under the centre pin, or jump to where you stand. Resolves {lat, lng} or null.
+function pickLocation(title, start) {
+    return new Promise((resolve) => {
+        openSheet(`
+            <h2>${esc(title)}</h2>
+            <div class="muted">${esc(t("pick_hint"))}</div>
+            <div class="pick-wrap"><div id="pickMap"></div><div class="pick-pin">${IC.pin}</div></div>
+            <div class="actions">
+                <button class="btn big" type="button" id="pickHere">${IC.pin}${esc(t("where_am_i"))}</button>
+                <button class="btn primary big" type="button" id="pickSave">${IC.check}${esc(t("save_place"))}</button>
+            </div>`)
+        const center = start ? [start.lng, start.lat] : state.myPos ? [state.myPos.lng, state.myPos.lat] : TASHKENT
+        const pm = newMap("pickMap", { center, zoom: start || state.myPos ? 17 : 12 })
+        pm.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right")
+        let done = false
+        const finish = (value) => {
+            if (done) return
+            done = true
+            sheetClosers.delete(onClose)
+            pm.remove()
+            resolve(value)
+        }
+        const onClose = () => finish(null)
+        sheetClosers.add(onClose)
+        $("pickHere").addEventListener("click", async () => {
+            const pos = await locateOnce()
+            if (pos) pm.easeTo({ center: [pos.lng, pos.lat], zoom: 17, duration: 500 })
+            else toast(t("err_location"), true)
+        })
+        $("pickSave").addEventListener("click", () => {
+            const c = pm.getCenter()
+            finish({ lat: c.lat, lng: c.lng })
+        })
+    })
 }
 
 // ---------------------------------------------------------------- sheet (shop card, forms)
 
+// Called when the sheet closes or gets new content (the place picker frees its map this way).
+const sheetClosers = new Set()
+function runSheetClosers() {
+    for (const fn of [...sheetClosers]) fn()
+}
+
 function openSheet(html) {
+    runSheetClosers()
     $("sheetBody").innerHTML = html
     $("sheet").hidden = false
     $("sheetBackdrop").hidden = false
@@ -504,6 +745,7 @@ function openSheet(html) {
 }
 
 function closeSheet() {
+    runSheetClosers()
     $("sheet").hidden = true
     $("sheetBackdrop").hidden = true
     if (tg) tg.BackButton.hide()
@@ -530,19 +772,18 @@ function renderShopSheet() {
             <span class="badge s${shop.status}">${esc(t("status_" + shop.status))}</span>
         </div>
         ${shop.photoUrl ? `<img class="shop-photo" src="${esc(shop.photoUrl)}" alt="" loading="lazy">` : ""}
-        ${shop.address ? `<div class="muted">📍 ${esc(shop.address)}</div>` : ""}
-        ${dist != null ? `<div class="muted">↔ ${esc(formatDistance(dist))}</div>` : ""}
+        ${shop.address || dist != null ? `<div class="meta">${IC.pin}<span>${[shop.address, dist != null ? formatDistance(dist) : ""].filter(Boolean).map(esc).join(" · ")}</span></div>` : ""}
 
         <div class="actions">
-            <button class="btn primary" data-action="checkin">${esc(t("check_in"))}</button>
-            <button class="btn" data-action="route">${esc(t("route"))}</button>
+            <button class="btn primary big" data-action="checkin">${IC.camera}${esc(t("check_in"))}</button>
+            <button class="btn big" data-action="route">${IC.route}${esc(t("route"))}</button>
         </div>
 
         <div class="facts">
             <div><span>${esc(t("next_visit"))}</span><b class="state-${st}">${esc(nextVisitText(shop))}</b></div>
             <div><span>${esc(t("last_visit"))}</span><b>${shop.lastVisitAt ? esc(formatDateTime(shop.lastVisitAt)) : esc(t("never"))}</b></div>
             <div><span>${esc(t("visit_every"))}</span><b>${esc(t("every_days", { n: shop.visitEveryDays }))}</b></div>
-            <div><span>${esc(t("found_by"))}</span><b>${esc(shop.createdByName || "—")}<br><small class="muted">${esc(formatDate(shop.createdAt))}</small></b></div>
+            ${state.me.role === "manager" ? `<div><span>${esc(t("found_by"))}</span><b>${esc(shop.createdByName || "—")}<br><small class="muted">${esc(formatDate(shop.createdAt))}</small></b></div>` : ""}
         </div>
 
         ${shop.lastComment ? `<div class="note"><span>${esc(t("last_comment"))}</span>${esc(shop.lastComment)}</div>` : ""}
@@ -550,7 +791,7 @@ function renderShopSheet() {
 
         <div class="section-head">
             <h3>${esc(t("contacts"))}</h3>
-            <button class="btn small" data-action="add-contact">${esc(t("add_contact"))}</button>
+            <button class="btn small" data-action="add-contact">${IC.plus}${esc(t("add_contact").replace("+ ", ""))}</button>
         </div>
         ${contacts.map((c) => `
             <div class="row">
@@ -558,7 +799,7 @@ function renderShopSheet() {
                     <div class="row-title">${esc(c.name || c.phone)} ${c.isPrimary ? `<small class="tag">${esc(t("primary"))}</small>` : ""}</div>
                     <div class="row-sub">${[c.name ? c.phone : "", c.position || ""].filter(Boolean).map(esc).join(" · ")}</div>
                 </div>
-                <a class="icon-btn" href="tel:${esc(c.phone)}">📞</a>
+                <a class="icon-btn" href="tel:${esc(c.phone)}">${IC.phone}</a>
             </div>`).join("")}
 
         <h3>${esc(t("visits"))}</h3>
@@ -574,19 +815,42 @@ function renderShopSheet() {
             </div>`).join("") : `<div class="empty">${esc(t("no_visits"))}</div>`}
 
         <div class="actions">
-            <button class="btn" data-action="edit-shop">${esc(t("edit"))}</button>
-            ${state.me.role === "manager" ? `<button class="btn danger" data-action="delete-shop">${esc(t("delete"))}</button>` : ""}
+            <button class="btn" data-action="edit-shop">${IC.edit}${esc(t("edit"))}</button>
+            ${state.me.role === "manager" ? `<button class="btn danger" data-action="delete-shop">${IC.trash}${esc(t("delete"))}</button>` : ""}
         </div>
+        <div id="prevPlace"></div>
     `)
+    if (state.me.role === "manager") showPreviousPlace(shop)
 }
 
+// Step 1 of a visit: open the camera at once (must run inside the tap, before any await).
+function startCheckIn() {
+    const input = $("visitCamera")
+    input.value = ""
+    input.click()
+}
+
+function onVisitPhoto(event) {
+    const file = event.target.files[0]
+    if (!file || !currentShop) return
+    state.visitPhoto = file
+    renderCheckInForm()
+}
+
+// Step 2: photo is there; pick the result, add a comment, save.
 function renderCheckInForm() {
     const shop = currentShop.shop
+    const previewUrl = URL.createObjectURL(state.visitPhoto)
     const nextDefault = addDays(state.today, shop.visitEveryDays)
     const outcomes = ["visited", "order", "no_one", "closed", "refused"]
     openSheet(`
         <h2>${esc(shop.name)}</h2>
         <form class="form" id="checkInForm">
+            <span class="label">${esc(t("visit_photo"))}</span>
+            <div class="visit-shot">
+                <img src="${previewUrl}" alt="">
+                <button type="button" class="btn small" id="retakeBtn">${IC.camera}${esc(t("retake"))}</button>
+            </div>
             <span class="label">${esc(t("outcome"))}</span>
             <div class="chips wrap">
                 ${outcomes.map((o, i) => `
@@ -595,9 +859,9 @@ function renderCheckInForm() {
             <label><span>${esc(t("comment"))}</span><textarea name="comment" rows="3" maxlength="2000"></textarea></label>
             <label><span>${esc(t("next_visit_date"))}</span>
                 <input type="date" name="nextVisitOn" value="${nextDefault}" min="${state.today}"></label>
-            <label><span>${esc(t("photo"))}</span><input type="file" name="photo" accept="image/*" capture="environment"></label>
-            <button class="btn primary block" type="submit">${esc(t("save"))}</button>
+            <button class="btn primary block big" type="submit">${IC.check}${esc(t("save"))}</button>
         </form>`)
+    $("retakeBtn").addEventListener("click", startCheckIn)
 
     $("checkInForm").addEventListener("submit", async (event) => {
         event.preventDefault()
@@ -606,7 +870,7 @@ function renderCheckInForm() {
         btn.disabled = true
         btn.textContent = t("saving")
         try {
-            const [pos, photoId] = await Promise.all([getPositionOnce(), uploadPhoto(form.photo.files[0])])
+            const [pos, photoId] = await Promise.all([getPositionOnce(), uploadPhoto(state.visitPhoto)])
             await api("POST", `/api/shops/${shop.id}/visits`, {
                 latitude: pos ? pos.lat : null,
                 longitude: pos ? pos.lng : null,
@@ -616,6 +880,7 @@ function renderCheckInForm() {
                 photoId,
             })
             haptic()
+            state.visitPhoto = null
             toast(t("check_in_saved"))
             await loadShops()
             await openShop(shop.id)
@@ -641,18 +906,13 @@ async function renderEditShopForm() {
             <label><span>${esc(t("notes"))}</span><textarea name="notes" rows="3" maxlength="2000">${esc(shop.notes || "")}</textarea></label>
             <label><span>${esc(t("visit_every"))}</span><input name="visitEveryDays" type="number" min="1" max="365" value="${shop.visitEveryDays}"></label>
             <label><span>${esc(t("next_visit_date"))}</span><input name="nextVisitOn" type="date" value="${shop.nextVisitOn || ""}"></label>
-            <label class="check"><input type="checkbox" name="moveHere"> ${esc(t("use_my_location"))}</label>
+            <button class="btn block" type="button" id="changePlaceBtn">${IC.pin}${esc(t("change_place"))}</button>
             <button class="btn primary block" type="submit">${esc(t("save"))}</button>
         </form>`)
 
     $("editShopForm").addEventListener("submit", async (event) => {
         event.preventDefault()
         const f = event.target
-        let pos = null
-        if (f.moveHere.checked) {
-            pos = await getPositionOnce()
-            if (!pos) return toast(t("err_location"), true)
-        }
         try {
             await api("PUT", `/api/shops/${shop.id}`, {
                 name: f.name.value,
@@ -661,13 +921,62 @@ async function renderEditShopForm() {
                 notes: f.notes.value,
                 visitEveryDays: Number(f.visitEveryDays.value),
                 nextVisitOn: f.nextVisitOn.value || null,
-                latitude: pos ? pos.lat : null,
-                longitude: pos ? pos.lng : null,
             })
             haptic()
             toast(t("saved"))
             await loadShops()
             await openShop(shop.id)
+        } catch (e) {
+            toast(e.message, true)
+        }
+    })
+    $("changePlaceBtn").addEventListener("click", () => changeShopPlace(shop))
+}
+
+// Save a new place for the shop, keeping everything else as it is.
+async function moveShop(shop, pos) {
+    await api("PUT", `/api/shops/${shop.id}`, {
+        name: shop.name,
+        address: shop.address,
+        status: shop.status,
+        notes: shop.notes,
+        visitEveryDays: shop.visitEveryDays,
+        nextVisitOn: shop.nextVisitOn,
+        latitude: pos.lat,
+        longitude: pos.lng,
+    })
+    haptic()
+    toast(t("saved"))
+    await loadShops()
+    await openShop(shop.id)
+}
+
+async function changeShopPlace(shop) {
+    const pos = await pickLocation(t("change_place"), { lat: shop.latitude, lng: shop.longitude })
+    if (!pos) return openShop(shop.id)
+    try {
+        await moveShop(shop, pos)
+    } catch (e) {
+        toast(e.message, true)
+    }
+}
+
+// Manager: offer to undo the last move of the shop.
+async function showPreviousPlace(shop) {
+    let prev
+    try {
+        prev = await api("GET", `/api/admin/shops/${shop.id}/previous-location`)
+    } catch {
+        return
+    }
+    const slot = $("prevPlace")
+    if (!prev || !slot || !currentShop || currentShop.shop.id !== shop.id) return
+    const dist = distanceM(prev.latitude, prev.longitude, shop.latitude, shop.longitude)
+    slot.innerHTML = `<button class="btn block" type="button" id="restorePlaceBtn">${IC.route}${esc(t("restore_place", { d: formatDistance(dist) }))}</button>`
+    $("restorePlaceBtn").addEventListener("click", async () => {
+        if (!(await confirmAsync(t("restore_confirm", { d: formatDistance(dist) })))) return
+        try {
+            await moveShop(shop, { lat: prev.latitude, lng: prev.longitude })
         } catch (e) {
             toast(e.message, true)
         }
@@ -723,7 +1032,7 @@ async function onSheetClick(event) {
     if (!el || !currentShop) return
     const shop = currentShop.shop
     switch (el.dataset.action) {
-        case "checkin": return renderCheckInForm()
+        case "checkin": return startCheckIn()
         case "route": return openLink(routeUrl(shop))
         case "edit-shop": return renderEditShopForm()
         case "add-contact": return renderContactForm(null)
@@ -744,7 +1053,7 @@ async function onSheetClick(event) {
 // ---------------------------------------------------------------- add shop
 
 function showAddLocation() {
-    const p = state.myPos
+    const p = state.addPos || state.myPos
     $("addLocation").textContent = p ? t("location_set", { lat: p.lat.toFixed(5), lng: p.lng.toFixed(5) }) : t("location_unknown")
 }
 
@@ -752,13 +1061,13 @@ async function submitAddForm(event, force = false) {
     if (event) event.preventDefault()
     const f = $("addForm")
     const btn = f.querySelector("button[type=submit]")
-    const pos = state.myPos || (await getPositionOnce())
+    const pos = state.addPos || state.myPos || (await getPositionOnce())
     if (!pos) return toast(t("err_location"), true)
 
     btn.disabled = true
     btn.textContent = t("saving")
     try {
-        const photoId = await uploadPhoto(f.photo.files[0])
+        const photoId = await uploadPhoto(state.addPhoto)
         const res = await api("POST", "/api/shops", {
             name: f.name.value,
             latitude: pos.lat,
@@ -774,6 +1083,8 @@ async function submitAddForm(event, force = false) {
         haptic()
         toast(t("saved"))
         f.reset()
+        setAddPhoto(null)
+        state.addPos = null
         applyLanguage()
         $("addDuplicates").hidden = true
         await loadShops()
@@ -794,6 +1105,15 @@ async function submitAddForm(event, force = false) {
         btn.disabled = false
         btn.textContent = t("save")
     }
+}
+
+function setAddPhoto(file) {
+    state.addPhoto = file
+    const img = $("addPhotoPreview")
+    if (img.src) URL.revokeObjectURL(img.src)
+    img.hidden = !file
+    if (file) img.src = URL.createObjectURL(file)
+    else img.removeAttribute("src")
 }
 
 // ---------------------------------------------------------------- manager
@@ -883,6 +1203,15 @@ function bindEvents() {
     // Tap a row → shop card (but let the phone link work on its own).
     document.addEventListener("click", (e) => {
         if (e.target.closest("[data-stop]")) return
+        const pick = e.target.closest("[data-select]")
+        if (pick) {
+            const id = Number(pick.dataset.select)
+            if (state.selected.has(id)) state.selected.delete(id)
+            else state.selected.add(id)
+            pick.classList.toggle("selected")
+            renderBulkBar()
+            return
+        }
         const row = e.target.closest("[data-shop]")
         if (row) openShop(Number(row.dataset.shop))
     })
@@ -891,10 +1220,31 @@ function bindEvents() {
     $("sheetBackdrop").addEventListener("click", closeSheet)
     if (tg) tg.BackButton.onClick(closeSheet)
     $("addForm").addEventListener("submit", submitAddForm)
+    document.querySelectorAll("[data-photo-input]").forEach((input) =>
+        input.addEventListener("change", (e) => e.target.files[0] && setAddPhoto(e.target.files[0])))
+    $("visitCamera").addEventListener("change", onVisitPhoto)
+    $("summary").addEventListener("click", (e) => {
+        const c = e.target.closest("[data-sum-filter]")
+        if (!c) return
+        state.listFilter = c.dataset.sumFilter
+        renderChips()
+        showView("shops")
+    })
+    $("mapPill").addEventListener("click", () => showView("today"))
     $("addLocateBtn").addEventListener("click", async () => {
-        await getPositionOnce()
+        state.addPos = null
+        if (!(await locateOnce())) toast(t("err_location"), true)
         showAddLocation()
     })
+    $("addPickBtn").addEventListener("click", async () => {
+        const pos = await pickLocation(t("pick_on_map"), state.addPos || state.myPos)
+        if (pos) state.addPos = pos
+        closeSheet()
+        showAddLocation()
+    })
+    $("selectBtn").addEventListener("click", () => setSelecting(true))
+    $("bulkCancel").addEventListener("click", () => setSelecting(false))
+    $("bulkDelete").addEventListener("click", deleteSelected)
     $("agentForm").addEventListener("submit", submitAgentForm)
     $("agentList").addEventListener("click", onAgentListClick)
     $("logoutBtn").addEventListener("click", async () => {

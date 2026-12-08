@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
     <title>Evim Agents</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="lib/maplibre-gl.css?v=5.24.1">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -22,7 +23,10 @@
 
     <div class="app" id="app" hidden>
         <header class="topbar">
-            <div class="topbar-title" id="topbarTitle"></div>
+            <div class="brand">
+                <div class="brand-logo">E</div>
+                <div class="topbar-title" id="topbarTitle"></div>
+            </div>
             <button class="lang-toggle" id="langToggle" type="button"></button>
         </header>
 
@@ -30,12 +34,16 @@
             <!-- Map -->
             <section class="view" id="view-map">
                 <div class="chips" id="mapFilters"></div>
-                <div id="map"></div>
+                <div class="map-wrap">
+                    <div id="map"></div>
+                    <div class="map-pill" id="mapPill" hidden></div>
+                </div>
                 <div class="legend" id="mapLegend"></div>
             </section>
 
             <!-- Today's route -->
             <section class="view" id="view-today" hidden>
+                <div class="summary" id="summary"></div>
                 <div class="view-head">
                     <div>
                         <h2 data-i18n="today_title"></h2>
@@ -48,9 +56,16 @@
 
             <!-- All shops -->
             <section class="view" id="view-shops" hidden>
-                <input type="search" class="search" id="shopSearch" data-i18n-placeholder="search">
+                <div class="search-row">
+                    <input type="search" class="search" id="shopSearch" data-i18n-placeholder="search">
+                    <button type="button" class="btn small" id="selectBtn" data-i18n="select" hidden></button>
+                </div>
                 <div class="chips" id="shopFilters"></div>
                 <div class="list" id="shopList"></div>
+                <div class="bulk-bar" id="bulkBar" hidden>
+                    <button type="button" class="btn" id="bulkCancel" data-i18n="cancel"></button>
+                    <button type="button" class="btn danger-fill" id="bulkDelete"></button>
+                </div>
             </section>
 
             <!-- Add shop -->
@@ -61,7 +76,10 @@
                         <input name="name" required minlength="2" maxlength="200"></label>
                     <div class="location-row">
                         <span id="addLocation" class="muted"></span>
-                        <button type="button" class="btn small" id="addLocateBtn" data-i18n="use_my_location"></button>
+                        <span class="location-buttons">
+                            <button type="button" class="btn small" id="addLocateBtn" data-i18n="use_my_location"></button>
+                            <button type="button" class="btn small" id="addPickBtn" data-i18n="pick_on_map"></button>
+                        </span>
                     </div>
                     <label><span data-i18n="contact_name"></span>
                         <input name="contactName" maxlength="100"></label>
@@ -77,8 +95,18 @@
                         <select name="status"></select></label>
                     <label><span data-i18n="visit_every"></span>
                         <select name="visitEveryDays"></select></label>
-                    <label><span data-i18n="photo"></span>
-                        <input name="photo" type="file" accept="image/*" capture="environment"></label>
+                    <div class="photo-pick">
+                        <span class="label" data-i18n="shop_photo"></span>
+                        <img class="photo-preview" id="addPhotoPreview" alt="" hidden>
+                        <div class="photo-buttons">
+                            <label class="btn"><input type="file" accept="image/*" capture="environment" data-photo-input hidden>
+                                <svg class="ic" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+                                <span data-i18n="take_photo"></span></label>
+                            <label class="btn"><input type="file" accept="image/*" data-photo-input hidden>
+                                <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
+                                <span data-i18n="from_gallery"></span></label>
+                        </div>
+                    </div>
                     <div class="duplicates" id="addDuplicates" hidden></div>
                     <button type="submit" class="btn primary block" data-i18n="save"></button>
                 </form>
@@ -102,11 +130,11 @@
         </main>
 
         <nav class="tabs" id="tabs">
-            <button data-view="map"><span>🗺️</span><b data-i18n="tab_map"></b></button>
-            <button data-view="today"><span>📅</span><b data-i18n="tab_today"></b></button>
-            <button data-view="shops"><span>🏪</span><b data-i18n="tab_shops"></b></button>
-            <button data-view="add"><span>➕</span><b data-i18n="tab_add"></b></button>
-            <button data-view="admin" id="adminTab" hidden><span>⚙️</span><b data-i18n="tab_admin"></b></button>
+            <button data-view="map"><svg class="ic" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg><b data-i18n="tab_map"></b></button>
+            <button data-view="today"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/><path d="m9 15 2 2 4-4"/></svg><b data-i18n="tab_today"></b></button>
+            <button data-view="add" class="tab-add"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><b data-i18n="tab_add"></b></button>
+            <button data-view="shops"><svg class="ic" viewBox="0 0 24 24"><path d="M4 9 5.5 4h13L20 9"/><path d="M4 9c0 1.7 1.3 3 3 3s2.7-1.3 2.7-3c0 1.7 1.2 3 2.3 3s2.3-1.3 2.3-3c0 1.7 1.3 3 2.7 3s3-1.3 3-3"/><path d="M5 12v8h14v-8M10 20v-5h4v5"/></svg><b data-i18n="tab_shops"></b></button>
+            <button data-view="admin" id="adminTab" hidden><svg class="ic" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><b data-i18n="tab_admin"></b></button>
         </nav>
     </div>
 
@@ -119,6 +147,10 @@
 
     <div class="toast" id="toast" hidden></div>
 
+    <!-- "Отметить визит" opens the camera straight away -->
+    <input type="file" id="visitCamera" accept="image/*" capture="environment" hidden>
+
+    <script src="lib/maplibre-gl.js?v=5.24.1"></script>
     <script src="i18n.js"></script>
     <script src="app.js"></script>
 </body>

@@ -101,6 +101,38 @@ public static class Migrations
 
             INSERT INTO visits (shop_id, agent_id, visited_at, outcome)
             SELECT id, NULL, visited_at AT TIME ZONE 'UTC', 'visited' FROM market_locations WHERE visited_at IS NOT NULL;"),
+
+        // December 2026: one field agent (5613276197) and the owner as manager (1333252980). Others are turned off,
+        // not deleted, so their visits and found shops keep their names and a manager can turn them back on.
+        (4, "keep only the current agent", @"
+            INSERT INTO agents (telegram_id, role) VALUES (5613276197, 'agent')
+            ON CONFLICT (telegram_id) DO UPDATE SET active = TRUE;
+            UPDATE agents SET active = FALSE WHERE telegram_id NOT IN (5613276197, 1333252980);"),
+
+        (5, "shop location log", @"
+            CREATE TABLE shop_location_log (
+                id         BIGSERIAL PRIMARY KEY,
+                shop_id    BIGINT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+                old_lat    DOUBLE PRECISION NOT NULL,
+                old_lng    DOUBLE PRECISION NOT NULL,
+                new_lat    DOUBLE PRECISION NOT NULL,
+                new_lng    DOUBLE PRECISION NOT NULL,
+                changed_by BIGINT NULL REFERENCES agents(telegram_id),
+                changed_at TIMESTAMPTZ NOT NULL DEFAULT now());
+            CREATE INDEX ix_shop_location_log_shop ON shop_location_log (shop_id, id DESC);"),
+
+        // Which rows of the old app's table are already in shops. Old-app ids can clash with new shop ids,
+        // so rows copied later get new ids; deleted shops keep their row here and are not copied again.
+        (6, "legacy import map", @"
+            CREATE TABLE legacy_import (
+                market_id BIGINT PRIMARY KEY,
+                shop_id   BIGINT NULL REFERENCES shops(id) ON DELETE SET NULL,
+                last_visited_at TIMESTAMP NULL);
+            INSERT INTO legacy_import (market_id, shop_id, last_visited_at)
+            SELECT m.id, s.id, m.visited_at
+            FROM market_locations m
+            LEFT JOIN shops s ON s.id = m.id
+            WHERE m.created_at AT TIME ZONE 'UTC' <= (SELECT applied_at FROM schema_migrations WHERE version = 3);"),
     };
 
     public static async Task RunAsync(NpgsqlDataSource db, ILogger log, CancellationToken ct = default)

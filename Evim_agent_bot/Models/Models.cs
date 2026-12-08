@@ -94,3 +94,7 @@ public sealed record CreateVisitRequest(
 public sealed record SaveAgentRequest(long TelegramId, string? Name, string? Phone, string? Role, bool Active);
 
 public sealed record LanguageRequest(string? Language);
+
+public sealed record DeleteShopsRequest(long[]? Ids);
+
+public sealed record PreviousLocation(double Latitude, double Longitude, DateTime ChangedAt, string Source);

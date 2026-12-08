@@ -41,6 +41,7 @@ public sealed class AccessService
 
         var agent = await _repo.GetAgentAsync(telegramUserId, ct);
         if (agent is { Active: false }) agent = null;
+        if (_options.IsPreview && !_options.PreviewOnlyFor.Contains(telegramUserId)) agent = null;
         if (agent is not null && _options.ManagerIds.Contains(telegramUserId)) agent = agent with { Role = Roles.Manager };
 
         _cache[telegramUserId] = (agent, DateTime.UtcNow.AddMinutes(1));

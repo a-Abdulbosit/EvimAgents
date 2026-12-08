@@ -216,15 +216,28 @@ public sealed class Repository
         return id;
     }
 
-    public async Task<bool> UpdateShopAsync(long id, UpdateShopRequest req, CancellationToken ct = default)
+    public async Task<bool> UpdateShopAsync(long id, UpdateShopRequest req, long? changedBy, CancellationToken ct = default)
     {
+        // A move is written to shop_location_log so it can be undone. All parts of one statement
+        // see the row as it was before the update, so "old" holds the previous place.
         await using var cmd = _db.CreateCommand(@"
-            UPDATE shops SET
-                name = @name, address = @address, status = @status, notes = @notes,
-                visit_every_days = @every, next_visit_on = @next,
-                latitude = coalesce(@lat, latitude), longitude = coalesce(@lng, longitude),
-                updated_at = now()
-            WHERE id = @id");
+            WITH old AS (SELECT latitude, longitude FROM shops WHERE id = @id),
+            upd AS (
+                UPDATE shops SET
+                    name = @name, address = @address, status = @status, notes = @notes,
+                    visit_every_days = @every, next_visit_on = @next,
+                    latitude = coalesce(@lat, latitude), longitude = coalesce(@lng, longitude),
+                    updated_at = now()
+                WHERE id = @id
+                RETURNING latitude, longitude),
+            log AS (
+                INSERT INTO shop_location_log (shop_id, old_lat, old_lng, new_lat, new_lng, changed_by)
+                SELECT @id, old.latitude, old.longitude, upd.latitude, upd.longitude,
+                       (SELECT telegram_id FROM agents WHERE telegram_id = @by)
+                FROM old, upd
+                WHERE old.latitude <> upd.latitude OR old.longitude <> upd.longitude)
+            SELECT count(*) FROM upd");
+        cmd.Parameters.Add(new NpgsqlParameter("by", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = Db(changedBy) });
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("name", Clean(req.Name, 200)!);
         cmd.Parameters.AddWithValue("address", Db(Clean(req.Address, 300)));
@@ -234,7 +247,32 @@ public sealed class Repository
         cmd.Parameters.Add(new NpgsqlParameter("next", NpgsqlTypes.NpgsqlDbType.Date) { Value = Db(req.NextVisitOn) });
         cmd.Parameters.Add(new NpgsqlParameter("lat", NpgsqlTypes.NpgsqlDbType.Double) { Value = Db(req.Latitude) });
         cmd.Parameters.Add(new NpgsqlParameter("lng", NpgsqlTypes.NpgsqlDbType.Double) { Value = Db(req.Longitude) });
-        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+        return (long)(await cmd.ExecuteScalarAsync(ct))! > 0;
+    }
+
+    public async Task<PreviousLocation?> GetPreviousLocationAsync(long id, CancellationToken ct = default)
+    {
+        // 1) the last logged move; 2) for shops copied from the old bot, the place it saved
+        //    (market_locations is never changed), if the shop is not there any more.
+        await using var cmd = _db.CreateCommand(@"
+            (SELECT old_lat, old_lng, changed_at, 'log' FROM shop_location_log WHERE shop_id = @id ORDER BY id DESC LIMIT 1)
+            UNION ALL
+            (SELECT m.latitude, m.longitude, s.created_at, 'original'
+             FROM market_locations m JOIN shops s ON s.id = m.id AND s.created_at = m.created_at AT TIME ZONE 'UTC'
+             WHERE m.id = @id AND (m.latitude <> s.latitude OR m.longitude <> s.longitude)
+               AND NOT EXISTS (SELECT 1 FROM shop_location_log WHERE shop_id = @id))
+            LIMIT 1");
+        cmd.Parameters.AddWithValue("id", id);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return null;
+        return new PreviousLocation(r.GetDouble(0), r.GetDouble(1), r.GetDateTime(2), r.GetString(3));
+    }
+
+    public async Task<int> DeleteShopsAsync(long[] ids, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("DELETE FROM shops WHERE id = ANY(@ids)");
+        cmd.Parameters.AddWithValue("ids", ids);
+        return await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public async Task<bool> DeleteShopAsync(long id, CancellationToken ct = default)
@@ -408,5 +446,91 @@ public sealed class Repository
         await using var cmd = _db.CreateCommand("SELECT content FROM photos WHERE id = @id");
         cmd.Parameters.AddWithValue("id", id);
         return await cmd.ExecuteScalarAsync(ct) as byte[];
+    }
+
+    // ---------------------------------------------------------------- old app (market_locations)
+
+    /// <summary>
+    /// Copies what agents added or visited in the old app since the last run: new rows become shops
+    /// (with their phone, photo and visit), and a newer visited_at on a known row becomes a visit.
+    /// Agents first seen here are added switched off.
+    /// </summary>
+    public async Task<(int Shops, int Visits)> SyncLegacyAsync(CancellationToken ct = default)
+    {
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+
+        async Task<int> Exec(string sql)
+        {
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            var result = await cmd.ExecuteScalarAsync(ct);
+            return result is long n ? (int)n : 0;
+        }
+
+        // Only one copy of the app syncs at a time.
+        await Exec("SELECT pg_advisory_xact_lock(7316002)");
+
+        await Exec(@"
+            CREATE TEMP TABLE legacy_new ON COMMIT DROP AS
+            SELECT m.*, nextval(pg_get_serial_sequence('shops', 'id')) AS new_id
+            FROM market_locations m
+            WHERE NOT EXISTS (SELECT 1 FROM legacy_import l WHERE l.market_id = m.id)
+            ORDER BY m.id");
+
+        await Exec(@"
+            INSERT INTO agents (telegram_id, name, active)
+            SELECT DISTINCT ON (telegram_user_id) telegram_user_id, agent_name, FALSE
+            FROM legacy_new ORDER BY telegram_user_id, created_at DESC
+            ON CONFLICT DO NOTHING");
+
+        var shops = await Exec(@"
+            WITH ins AS (
+                INSERT INTO shops (id, name, latitude, longitude, status, notes, photo_id, created_by,
+                                   last_visit_at, next_visit_on, created_at, updated_at)
+                SELECT n.new_id, coalesce(nullif(n.market_name, ''), 'Магазин ' || n.new_id), n.latitude, n.longitude,
+                       CASE WHEN n.status BETWEEN 0 AND 2 THEN n.status ELSE 0 END, n.notes, p.id, n.telegram_user_id,
+                       n.visited_at AT TIME ZONE 'UTC',
+                       CASE WHEN n.visited_at IS NULL THEN NULL ELSE (n.visited_at + interval '5 hours')::date + 14 END,
+                       n.created_at AT TIME ZONE 'UTC', now()
+                FROM legacy_new n
+                LEFT JOIN photos p ON n.photo_url = '/photos/' || p.id::text
+                RETURNING 1)
+            SELECT count(*) FROM ins");
+
+        await Exec(@"
+            INSERT INTO shop_contacts (shop_id, phone, is_primary)
+            SELECT new_id, '+998' || right(regexp_replace(market_number, '\D', '', 'g'), 9), TRUE
+            FROM legacy_new WHERE length(regexp_replace(market_number, '\D', '', 'g')) >= 9");
+
+        await Exec(@"
+            INSERT INTO visits (shop_id, agent_id, visited_at, outcome)
+            SELECT new_id, NULL, visited_at AT TIME ZONE 'UTC', 'visited' FROM legacy_new WHERE visited_at IS NOT NULL");
+
+        await Exec(@"
+            INSERT INTO legacy_import (market_id, shop_id, last_visited_at)
+            SELECT id, new_id, visited_at FROM legacy_new");
+
+        var visits = await Exec(@"
+            WITH v AS (
+                SELECT l.market_id, l.shop_id, m.visited_at
+                FROM legacy_import l JOIN market_locations m ON m.id = l.market_id
+                WHERE m.visited_at IS NOT NULL AND (l.last_visited_at IS NULL OR m.visited_at > l.last_visited_at)),
+            mark AS (
+                UPDATE legacy_import l SET last_visited_at = v.visited_at FROM v WHERE l.market_id = v.market_id),
+            ins AS (
+                INSERT INTO visits (shop_id, agent_id, visited_at, outcome)
+                SELECT shop_id, NULL, visited_at AT TIME ZONE 'UTC', 'visited' FROM v WHERE shop_id IS NOT NULL
+                RETURNING shop_id, visited_at),
+            upd AS (
+                UPDATE shops s SET
+                    last_visit_at = ins.visited_at,
+                    next_visit_on = (ins.visited_at AT TIME ZONE 'Asia/Tashkent')::date + s.visit_every_days,
+                    updated_at = now()
+                FROM ins
+                WHERE s.id = ins.shop_id AND (s.last_visit_at IS NULL OR ins.visited_at > s.last_visit_at))
+            SELECT count(*) FROM ins");
+
+        await tx.CommitAsync(ct);
+        return (shops, visits);
     }
 }

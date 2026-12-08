@@ -23,7 +23,7 @@ public sealed class ReminderService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (_options.ReminderHour < 0) return;
+        if (_options.ReminderHour < 0 || _options.IsPreview) return;
 
         // If the app starts before the reminder hour, today's reminder is still sent.
         if (DateTime.UtcNow.AddHours(5).Hour < _options.ReminderHour) _lastSent = _lastSent.AddDays(-1);
