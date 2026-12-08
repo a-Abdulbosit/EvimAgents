@@ -1,25 +1,18 @@
 # Build stage
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
-# Copy everything
+COPY Evim_agent_bot/Evim_agent_bot.csproj Evim_agent_bot/
+RUN dotnet restore Evim_agent_bot/Evim_agent_bot.csproj
+
 COPY . .
-
-# Restore dependencies
-RUN dotnet restore ./Evim_agent_bot/Evim_agent_bot.csproj
-
-# Publish the app
-RUN dotnet publish ./Evim_agent_bot/Evim_agent_bot.csproj -c Release -o /app/out
+RUN dotnet publish Evim_agent_bot/Evim_agent_bot.csproj -c Release -o /app/out --no-restore
 
 # Runtime stage
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
-
-# Copy published files from build stage
 COPY --from=build /app/out .
 
-# Render passes $PORT — use it to listen on all interfaces
-ENV ASPNETCORE_URLS=http://0.0.0.0:${PORT}
-
-# Run your app
+# The app reads $PORT at start-up (Render sets it). Without it, it listens on 8080.
+USER app
 ENTRYPOINT ["dotnet", "Evim_agent_bot.dll"]
