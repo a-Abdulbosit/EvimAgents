@@ -105,6 +105,20 @@ app.UseAuthorization();
 
 app.MapGet("/healthz", () => Results.Ok("ok"));
 
+// The old app's files and endpoints. A phone that still has the old page in its cache calls these:
+// tell the browser to drop its cached copy, and send the old script to the new app.
+foreach (var path in new[] { "/script.js", "/admin.html", "/locations.json", "/sync", "/sync/{phone}", "/update-notes", "/mark-visited" })
+{
+    app.Map(path, (HttpContext http) =>
+    {
+        http.Response.Headers["Clear-Site-Data"] = "\"cache\"";
+        http.Response.Headers.CacheControl = "no-store";
+        return path == "/script.js"
+            ? Results.Text("location.replace('/?v=' + Date.now())", "text/javascript")
+            : path == "/admin.html" ? Results.Redirect("/") : Results.StatusCode(410);
+    });
+}
+
 // Telegram sends bot updates here when PUBLIC_URL is set (webhook mode).
 var webhookSecret = TelegramBotHandler.WebhookSecret(options.BotToken);
 app.MapPost("/telegram/webhook", async (HttpContext http, TelegramBotHandler bot) =>
