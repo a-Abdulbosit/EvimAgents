@@ -1,7 +1,7 @@
-.vs/
 bin/
 obj/
+out/
+.vs/
 *.user
-*.suo
-*.userosscache
-*.sln.docstates
+.env
+appsettings.Development.json
