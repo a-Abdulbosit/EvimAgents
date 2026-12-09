@@ -317,17 +317,30 @@ public sealed class TelegramBotHandler : BackgroundService
                 break;
 
             case Step.Photo:
-                if (msg.Photo is { Length: > 0 } photos)
-                {
-                    var file = await _bot.GetFile(photos[^1].FileId, ct);
-                    using var ms = new MemoryStream();
-                    await _bot.DownloadFile(file.FilePath!, ms, ct);
-                    draft.Shop = draft.Shop with { PhotoId = await _repo.SavePhotoAsync(ms.ToArray(), ct) };
-                }
-                else if (!BotText.SkipWords.Contains(text))
+                if (msg.Photo is not { Length: > 0 } && !BotText.SkipWords.Contains(text))
                 {
                     await _bot.SendMessage(chatId, BotText.Get("ask_photo", lang), cancellationToken: ct);
                     return;
+                }
+                // An album sends several photos at once and the webhook handles them in parallel:
+                // only the first one takes the draft, so the shop is saved once.
+                if (!_drafts.TryRemove(new KeyValuePair<long, Draft>(userId, draft))) return;
+                if (msg.Photo is { Length: > 0 } photos)
+                {
+                    try
+                    {
+                        var file = await _bot.GetFile(photos[^1].FileId, ct);
+                        using var ms = new MemoryStream();
+                        await _bot.DownloadFile(file.FilePath!, ms, ct);
+                        draft.Shop = draft.Shop with { PhotoId = await _repo.SavePhotoAsync(ms.ToArray(), ct) };
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _log.LogWarning("Could not download the shop photo from {UserId}: {Message}", userId, ex.Message);
+                        _drafts.TryAdd(userId, draft);
+                        await _bot.SendMessage(chatId, BotText.Get("save_error", lang), cancellationToken: ct);
+                        return;
+                    }
                 }
                 await SaveDraftAsync(chatId, userId, lang, draft, ct);
                 break;
@@ -373,11 +386,11 @@ public sealed class TelegramBotHandler : BackgroundService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _log.LogError(ex, "Could not save shop for user {UserId}", userId);
+            _drafts.TryAdd(userId, draft); // let the agent try again
             await _bot.SendMessage(chatId, BotText.Get("save_error", lang), cancellationToken: ct);
             return;
         }
 
-        _drafts.TryRemove(userId, out _);
         var next = Repository.TodayInTashkent.AddDays(req.VisitEveryDays ?? 14).ToString("dd.MM.yyyy");
         await _bot.SendMessage(chatId,
             BotText.Get("saved", lang, req.Name!, draft.Phone ?? "—", $"{req.Latitude:F6}, {req.Longitude:F6}",

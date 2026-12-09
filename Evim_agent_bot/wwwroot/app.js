@@ -89,8 +89,14 @@ async function api(method, url, body, timeoutMs) {
         window.location.reload() // session ended: log in again
         throw { status: 401 }
     }
-    const text = await res.text()
-    const data = text ? JSON.parse(text) : null
+    const text = await res.text().catch(() => "")
+    let data = null
+    try {
+        data = text ? JSON.parse(text) : null
+    } catch {
+        // Not JSON: an error page from the web server (e.g. 502 while the app restarts).
+        if (res.ok) throw { status: res.status, message: t("error") }
+    }
     if (!res.ok) throw { status: res.status, data, message: errorText(data, res.status) }
     return data
 }
@@ -237,7 +243,11 @@ async function uploadPhoto(file) {
 function applyLanguage() {
     document.documentElement.lang = state.lang
     document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)))
-    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => (el.placeholder = t(el.dataset.i18nPlaceholder)))
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+        el.placeholder = t(el.dataset.i18nPlaceholder)
+        if (!el.closest("label")) el.setAttribute("aria-label", el.placeholder) // no visible label: screen readers read this
+    })
+    document.querySelectorAll("[data-i18n-label]").forEach((el) => el.setAttribute("aria-label", t(el.dataset.i18nLabel)))
     $("langToggle").textContent = state.lang === "ru" ? "UZ" : "RU"
     $("topbarTitle").textContent = state.me && state.me.name ? t("hello", { name: state.me.name }) : t("app_title")
 
@@ -291,9 +301,14 @@ async function loginOnline() {
         return me && (!tg || me.id === tgId) ? me : null
     }
 
+    const tgUserId = tg && tg.initDataUnsafe.user ? tg.initDataUnsafe.user.id : null
     try {
-        state.me = await api("GET", "/api/me")
-        return
+        const me = await api("GET", "/api/me")
+        // In Telegram the session must belong to the account that opened the app (one phone, two accounts).
+        if (!tg || me.id === tgUserId) {
+            state.me = me
+            return
+        }
     } catch (e) {
         if (e.status === 0 && offlineMe()) {
             state.me = offlineMe()
@@ -447,7 +462,8 @@ function filterOptions() {
 
 function renderFilterRow() {
     const o = filterOptions()
-    const sel = (name, list) => `<select data-f="${name}" class="${name !== "sort" && state[name] ? "on" : ""}">${list.map(([v, label]) =>
+    const names = { prio: "priority", zone: "district", sort: "sort" }
+    const sel = (name, list) => `<select data-f="${name}" aria-label="${esc(t(names[name]))}" class="${name !== "sort" && state[name] ? "on" : ""}">${list.map(([v, label]) =>
         `<option value="${esc(v)}" ${String(state[name]) === v ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>`
     $("shopFilterRow").innerHTML = sel("prio", o.prio) + (state.zones.length ? sel("zone", o.zone) : "") + sel("sort", o.sort)
     const btn = document.querySelector(".map-filter-btn")
@@ -487,7 +503,7 @@ function openMapFilters() {
 function filterButton() {
     const div = document.createElement("div")
     div.className = "maplibregl-ctrl maplibregl-ctrl-group"
-    div.innerHTML = `<button type="button" class="locate-btn filter-btn map-filter-btn ${filtersOn() ? "on" : ""}" aria-label="filter">${IC.funnel}</button>`
+    div.innerHTML = `<button type="button" class="locate-btn filter-btn map-filter-btn ${filtersOn() ? "on" : ""}" aria-label="${esc(t("filters"))}">${IC.funnel}</button>`
     div.firstElementChild.addEventListener("click", openMapFilters)
     return { onAdd: () => div, onRemove: () => div.remove() }
 }
@@ -544,12 +560,12 @@ function shopRow(shop, extra = "") {
         <div class="row ${state.selecting && state.selected.has(shop.id) ? "selected" : ""}" ${state.selecting && !extra ? `data-select="${shop.id}"` : `data-shop="${shop.id}"`}>
             ${state.selecting && !extra ? `<span class="check-box">${IC.check}</span>` : ""}
             <span class="avatar ${st}">${visitedToday(shop) ? IC.check : IC.shop}</span>
-            <div class="row-main">
+            <div class="row-main" role="button" tabindex="0" ${state.selecting && !extra ? `aria-pressed="${state.selected.has(shop.id)}"` : ""}>
                 <div class="row-title">${extra}${prioBadge(shop)}${esc(shop.name)}</div>
                 <div class="row-sub">${esc(nextVisitText(shop))}${dist != null ? " · " + esc(formatDistance(dist)) : ""}</div>
                 ${shop.lastComment ? `<div class="row-comment">💬 ${esc(shop.lastComment)}</div>` : ""}
             </div>
-            ${shop.primaryPhone ? `<a class="icon-btn" href="tel:${esc(shop.primaryPhone)}" data-stop>${IC.phone}</a>` : ""}
+            ${shop.primaryPhone ? `<a class="icon-btn" href="tel:${esc(shop.primaryPhone)}" data-stop aria-label="${esc(t("call_to", { phone: shop.primaryPhone }))}">${IC.phone}</a>` : ""}
         </div>`
 }
 
@@ -579,7 +595,8 @@ function renderShopList() {
             (digits.length >= 3 && (s.primaryPhone || "").replace(/\D/g, "").includes(digits)))
         .sort(sorts[state.sort] || sorts.urgency)
     $("shopList").innerHTML = list.length
-        ? list.slice(0, 300).map((s) => shopRow(s)).join("")
+        ? list.slice(0, 300).map((s) => shopRow(s)).join("") +
+            (list.length > 300 ? `<div class="empty">${esc(t("shown_of", { n: 300, total: list.length }))}</div>` : "")
         : `<div class="empty">${esc(t("nothing_found"))}</div>`
     state.visibleList = list.slice(0, 300)
     renderBulkBar()
@@ -603,7 +620,8 @@ function setSelecting(on) {
 async function deleteSelected() {
     const shops = state.shops.filter((s) => state.selected.has(s.id))
     if (!shops.length) return
-    const names = shops.slice(0, 15).map((s) => "• " + s.name).join("\n") + (shops.length > 15 ? `\n… +${shops.length - 15}` : "")
+    const short = (n) => (n.length > 30 ? n.slice(0, 29) + "…" : n)
+    const names = shops.slice(0, 5).map((s) => "• " + short(s.name)).join("\n") + (shops.length > 5 ? `\n… +${shops.length - 5}` : "")
     if (!(await confirmAsync(t("delete_many_confirm", { n: shops.length }) + "\n\n" + names))) return
     try {
         const res = await api("POST", "/api/admin/shops/delete", { ids: shops.map((s) => s.id) })
@@ -618,12 +636,15 @@ async function deleteSelected() {
     }
 }
 
+let todaySeq = 0
 async function renderToday() {
     renderSummary()
     const pos = state.myPos
     const qs = pos ? `?lat=${pos.lat}&lng=${pos.lng}` : ""
+    const seq = ++todaySeq
     try {
         const data = await api("GET", "/api/route/today" + qs)
+        if (seq !== todaySeq) return // a newer request is on its way
         const zoneText = data.zones && data.zones.length ? t("today_zone", { names: data.zones.join(", ") }) + " · " : ""
         $("todaySubtitle").textContent = zoneText + (data.shops.length
             ? (data.zones && data.zones.length
@@ -637,6 +658,7 @@ async function renderToday() {
             ? data.shops.map((s, i) => shopRow(s, `<span class="num">${i + 1}</span>`)).join("")
             : `<div class="empty">${esc(t("today_empty"))}</div>`
     } catch (e) {
+        if (seq !== todaySeq) return
         if (e.status === 0 && state.shops.length) return renderTodayOffline()
         if (e.message) toast(e.message, true)
     }
@@ -916,7 +938,7 @@ function openZoneEditor(zone) {
 function legendButton() {
     const div = document.createElement("div")
     div.className = "maplibregl-ctrl maplibregl-ctrl-group"
-    div.innerHTML = `<button type="button" class="locate-btn legend-btn" aria-label="?">?</button>`
+    div.innerHTML = `<button type="button" class="locate-btn legend-btn" aria-label="${esc(t("legend_title"))}">?</button>`
     div.firstElementChild.addEventListener("click", () => ($("mapLegend").hidden = !$("mapLegend").hidden))
     return { onAdd: () => div, onRemove: () => div.remove() }
 }
@@ -927,6 +949,13 @@ async function initMap() {
         return
     }
     map = newMap("map")
+    // The map style comes from the internet: say so if it cannot load instead of showing an empty grey area.
+    let mapErrorShown = false
+    map.on("error", () => {
+        if (mapErrorShown || map.isStyleLoaded()) return
+        mapErrorShown = true
+        toast(t("map_failed"), true)
+    })
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right")
     map.addControl(locateButton((pos) => map.easeTo({ center: [pos.lng, pos.lat], zoom: Math.max(map.getZoom(), 15), duration: 600 })), "top-right")
     map.addControl(filterButton(), "top-right")
@@ -1119,14 +1148,22 @@ function autoGrow(el) {
     el.style.height = Math.min(el.scrollHeight + 2, 320) + "px"
 }
 
+let sheetReturnFocus = null
 function openSheet(html) {
     runSheetClosers()
+    if ($("sheet").hidden) sheetReturnFocus = document.activeElement
     $("sheetBody").innerHTML = html
     $("sheetBody").querySelectorAll("textarea").forEach(autoGrow)
     $("sheet").hidden = false
     $("sheetBackdrop").hidden = false
     document.body.classList.add("sheet-open") // iPhone: the page behind must not scroll
     $("sheet").scrollTop = 0
+    const title = $("sheetBody").querySelector("h2")
+    if (title) {
+        title.id = "sheetTitle"
+        $("sheet").setAttribute("aria-labelledby", "sheetTitle")
+    }
+    $("sheet").focus({ preventScroll: true }) // screen readers start reading the card, not the page behind
     if (tg) tg.BackButton.show()
 }
 
@@ -1137,14 +1174,21 @@ function closeSheet() {
     $("sheetBackdrop").hidden = true
     document.body.classList.remove("sheet-open")
     if (tg) tg.BackButton.hide()
+    if (sheetReturnFocus && document.contains(sheetReturnFocus)) sheetReturnFocus.focus({ preventScroll: true })
+    sheetReturnFocus = null
 }
 
 let currentShop = null
 
+let openShopSeq = 0
 async function openShop(id) {
+    const seq = ++openShopSeq
     try {
-        currentShop = await api("GET", `/api/shops/${id}`, undefined, 15000)
+        const data = await api("GET", `/api/shops/${id}`, undefined, 15000)
+        if (seq !== openShopSeq) return // another shop was tapped meanwhile
+        currentShop = data
     } catch (e) {
+        if (seq !== openShopSeq) return
         // No internet: open the card from the saved list so the agent can still check in.
         const shop = e.status === 0 && state.shops.find((s) => s.id === Number(id))
         if (!shop) return toast(e.message, true)
@@ -1206,11 +1250,11 @@ function renderShopSheet() {
         </div>
         ${contacts.map((c) => `
             <div class="row">
-                <div class="row-main" data-action="edit-contact" data-contact="${c.id}">
+                <div class="row-main" data-action="edit-contact" data-contact="${c.id}" role="button" tabindex="0">
                     <div class="row-title">${esc(c.name || c.phone)} ${c.isPrimary ? `<small class="tag">${esc(t("primary"))}</small>` : ""}</div>
                     <div class="row-sub">${[c.name ? c.phone : "", c.position || ""].filter(Boolean).map(esc).join(" · ")}</div>
                 </div>
-                <a class="icon-btn" href="tel:${esc(c.phone)}">${IC.phone}</a>
+                <a class="icon-btn" href="tel:${esc(c.phone)}" aria-label="${esc(t("call_to", { phone: c.phone }))}">${IC.phone}</a>
             </div>`).join("")}
 
         <h3>${esc(t("visits"))}</h3>
@@ -1301,8 +1345,11 @@ async function takePhoto() {
 // Step 1 of a visit: take the photo on the spot.
 async function startCheckIn() {
     const shop = currentShop
-    const photo = await takePhoto()
+    let photo = await takePhoto()
     if (!photo || currentShop !== shop) return
+    // A picture from the phone's own camera app (iPhone: 4000 px, several MB) is shrunk like the in-app camera's.
+    if (photo instanceof File) photo = await resizeImage(photo, 1600).catch(() => photo)
+    if (currentShop !== shop) return
     state.visitPhoto = photo
     renderCheckInForm()
 }
@@ -1331,6 +1378,11 @@ function renderCheckInForm() {
                 <input type="date" name="nextVisitOn" value="${nextDefault}" min="${state.today}"></label>
             <button class="btn primary block big" type="submit">${IC.check}${esc(t("save"))}</button>
         </form>`)
+    // after openSheet, which runs the previous sheet's closers
+    sheetClosers.add(function freePreview() {
+        sheetClosers.delete(freePreview)
+        URL.revokeObjectURL(previewUrl)
+    })
     $("retakeBtn").addEventListener("click", startCheckIn)
 
     $("checkInForm").addEventListener("submit", async (event) => {
@@ -1377,8 +1429,8 @@ function renderCheckInForm() {
             await openShop(shop.id)
             if (state.view === "today") renderToday()
         } catch (e) {
-            if (e.status === 0) {
-                // Weak or no internet: keep it on the phone and send it later.
+            if (e.status === 0 || [502, 503, 504].includes(e.status)) {
+                // Weak or no internet, or the server is restarting: keep it on the phone and send it later.
                 item.queued = true
                 await queueAdd(item)
                 haptic()
@@ -1483,7 +1535,7 @@ async function flushQueue() {
                 await queueDelete(it.clientId)
                 sent++
             } catch (e) {
-                if (e.status === 0 || e.status === 401 || e.status >= 500 || e.status === 429) {
+                if (e.status === 0 || e.status === 401 || e.status >= 500 || e.status === 429 || e.status === undefined) {
                     if (it.photoId) await queueTx("readwrite", (s) => s.put(it)) // keep the uploaded photo id
                     break // still offline: try again later
                 }
@@ -1658,7 +1710,16 @@ function renderContactForm(contact) {
 }
 
 function confirmAsync(message) {
-    return new Promise((resolve) => (tg && tg.showConfirm ? tg.showConfirm(message, resolve) : resolve(window.confirm(message))))
+    return new Promise((resolve) => {
+        if (tg && tg.showConfirm) {
+            // Telegram refuses a popup text over 256 characters (and old Telegram apps have no popups).
+            const text = message.length > 256 ? message.slice(0, 254) + "…" : message
+            try {
+                return tg.showConfirm(text, (ok) => resolve(!!ok))
+            } catch { /* fall back to the browser's dialog */ }
+        }
+        resolve(window.confirm(message))
+    })
 }
 
 async function onSheetClick(event) {
@@ -1858,6 +1919,7 @@ function bindEvents() {
             if (state.selected.has(id)) state.selected.delete(id)
             else state.selected.add(id)
             pick.classList.toggle("selected")
+            pick.querySelector(".row-main").setAttribute("aria-pressed", String(state.selected.has(id)))
             renderBulkBar()
             return
         }
@@ -1870,10 +1932,31 @@ function bindEvents() {
         if (e.target.tagName === "TEXTAREA") autoGrow(e.target)
     })
     $("sheetClose").addEventListener("click", closeSheet)
+    // Keyboard: Escape closes the card; Enter or Space on a row opens it (rows are role="button").
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && (!$("sheet").hidden || cameraCancel)) return closeSheet()
+        if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches('[role="button"]:not(button)')) {
+            e.preventDefault()
+            e.target.click()
+        }
+    })
     $("sheetBackdrop").addEventListener("click", closeSheet)
     // iPhone: a swipe on the dimmed area would scroll the list behind the card.
     $("sheetBackdrop").addEventListener("touchmove", (e) => e.preventDefault(), { passive: false })
     if (tg) tg.BackButton.onClick(closeSheet)
+    // iPhone: the on-screen keyboard covers the bottom of the page but not the layout, so a card
+    // fixed to the bottom would hide the field being typed in. Lift the card above the keyboard.
+    if (window.visualViewport) {
+        const vv = window.visualViewport
+        const lift = () => document.documentElement.style.setProperty("--kb",
+            Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) + "px")
+        vv.addEventListener("resize", lift)
+        vv.addEventListener("scroll", lift)
+    }
+    $("sheet").addEventListener("focusin", (e) => {
+        if (!e.target.matches("input, textarea, select")) return
+        setTimeout(() => e.target.scrollIntoView({ block: "center", behavior: "smooth" }), 300)
+    })
     $("addForm").addEventListener("submit", submitAddForm)
     document.querySelectorAll("[data-photo-input]").forEach((input) =>
         input.addEventListener("change", (e) => e.target.files[0] && setAddPhoto(e.target.files[0])))

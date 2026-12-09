@@ -56,7 +56,20 @@ builder.Services
         // A deactivated agent loses access at once, not when the cookie expires.
         o.Events.OnValidatePrincipal = async ctx =>
         {
-            if (!long.TryParse(ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id)) return; // password login
+            if (!long.TryParse(ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
+            {
+                // Password login: ends when the password is changed or removed, and after 7 days at most
+                // (the cookie's sliding expiry alone would keep it alive for as long as it is used).
+                var issued = long.TryParse(ctx.Principal?.FindFirstValue("issued"), out var at) ? at : 0;
+                if (string.IsNullOrEmpty(options.AdminPassword) ||
+                    ctx.Principal?.FindFirstValue("pwd") != PasswordStamp(options.AdminPassword) ||
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds() - issued > (long)TimeSpan.FromDays(7).TotalSeconds)
+                {
+                    ctx.RejectPrincipal();
+                    await ctx.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                }
+                return;
+            }
             var agent = await ctx.HttpContext.RequestServices.GetRequiredService<AccessService>().GetAgentAsync(id);
             if (agent is null || agent.Role != ctx.Principal!.FindFirstValue(ClaimTypes.Role))
             {
@@ -165,7 +178,9 @@ app.MapPost("/auth/password", async (PasswordLoginRequest req, HttpContext http)
         SHA256.HashData(Encoding.UTF8.GetBytes(options.AdminPassword)));
     if (!ok) return Results.Unauthorized();
 
-    await SignInAsync(http, "admin", "Менеджер", Roles.Manager);
+    await SignInAsync(http, "admin", "Менеджер", Roles.Manager,
+        new Claim("pwd", PasswordStamp(options.AdminPassword)),
+        new Claim("issued", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()));
     return Results.Ok(MeResponse(null, "Менеджер", Roles.Manager, "ru"));
 }).RequireRateLimiting("login");
 
@@ -225,6 +240,7 @@ api.MapPost("/shops", async (CreateShopRequest req, ClaimsPrincipal user, Reposi
     if (!Enum.IsDefined(typeof(ShopStatus), req.Status)) return Error("status");
     if (req.Contact?.Phone is { Length: > 0 } p && PhoneNumber.NormalizeUz(p) is null) return Error("phone");
     if (req.Priority is { } prio && !Priorities.All.Contains(prio)) return Error("priority");
+    if (req.PhotoId is { } shopPhoto && !await repo.PhotoExistsAsync(shopPhoto, http.RequestAborted)) return Error("photo");
 
     if (!req.Force)
     {
@@ -263,7 +279,8 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
 {
     var outcome = req.Outcome ?? VisitOutcomes.Visited;
     if (!VisitOutcomes.All.Contains(outcome)) return Error("outcome");
-    if (req.PhotoId is null) return Error("photo_required"); // proof the agent was really there
+    if (req.PhotoId is not { } photoId) return Error("photo_required"); // proof the agent was really there
+    if (!await repo.PhotoExistsAsync(photoId, http.RequestAborted)) return Error("photo");
     if (req.Comment is { Length: > 2000 }) return Error("comment");
     // A check-in saved without internet comes later with its real time: accepted for 3 days.
     // A phone clock running fast must not put a visit in the future.
@@ -413,6 +430,10 @@ static List<ShopSummary> ForViewer(IEnumerable<ShopSummary> shops, ClaimsPrincip
 static object MeResponse(long? id, string name, string role, string language) =>
     new { id, name, role, language };
 
+// Fingerprint of the admin password kept in the (encrypted) cookie: a changed password ends old sessions.
+static string PasswordStamp(string password) =>
+    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("evim-admin-session:" + password)))[..32];
+
 static IResult Error(string code) => Results.BadRequest(new { error = code });
 
 static async Task<IResult> SaveZone(long? id, SaveZoneRequest req, Repository repo, HttpContext http)
@@ -440,14 +461,14 @@ static async Task<IResult> SaveContact(long shopId, long? contactId, ContactInpu
     return id is null ? Results.NotFound() : Results.Ok(new { id });
 }
 
-static Task SignInAsync(HttpContext http, string id, string name, string role)
+static Task SignInAsync(HttpContext http, string id, string name, string role, params Claim[] extra)
 {
     var identity = new ClaimsIdentity(new[]
     {
         new Claim(ClaimTypes.NameIdentifier, id),
         new Claim(ClaimTypes.Name, name),
         new Claim(ClaimTypes.Role, role),
-    }, CookieAuthenticationDefaults.AuthenticationScheme);
+    }.Concat(extra), CookieAuthenticationDefaults.AuthenticationScheme);
     return http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
 }
 

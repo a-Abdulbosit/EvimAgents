@@ -4,7 +4,7 @@
     --bg: var(--tg-theme-bg-color, #ffffff);
     --bg2: var(--tg-theme-secondary-bg-color, #f2f4f8);
     --text: var(--tg-theme-text-color, #0f172a);
-    --muted: var(--tg-theme-hint-color, #64748b);
+    --muted: var(--tg-theme-hint-color, #566375);
     --link: var(--tg-theme-link-color, #2563eb);
     --accent: var(--tg-theme-button-color, #2563eb);
     --accent-text: var(--tg-theme-button-text-color, #ffffff);
@@ -571,3 +571,59 @@ html, body { overscroll-behavior: none; }
 .filter-row select { padding: 7px 22px 7px 9px; background-position: calc(100% - 12px) 50%, calc(100% - 7px) 50%; }
 /* Tap feedback without the grey iOS flash; no text selection popping up on long press of buttons. */
 .btn, .chip, .row, .tabs button, .sum-card { -webkit-user-select: none; user-select: none; }
+
+/* ---------- small phones (iPhone SE / mini, Android compact, foldable cover screens) ---------- */
+
+/* Coordinates and the two location buttons wrap instead of running out of the card. */
+.location-row { flex-wrap: wrap; }
+#addLocation { min-width: 0; overflow-wrap: anywhere; }
+.location-buttons { flex-wrap: wrap; margin-left: auto; }
+/* Photo buttons share the row evenly; long labels wrap inside the button. */
+.photo-buttons { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.photo-buttons .btn { min-width: 0; text-align: center; flex-direction: column; gap: 4px; padding: 10px 6px; overflow-wrap: anywhere; hyphens: auto; }
+/* The "visited · left" pill stays clear of the map buttons on the right. */
+.map-pill { left: 12px; transform: none; max-width: calc(100% - 76px); overflow: hidden; text-overflow: ellipsis; }
+.map-pill span { overflow: hidden; text-overflow: ellipsis; }
+/* The visit photo keeps its place while it loads, so the form does not jump. */
+.visit-shot img { min-height: 160px; background: var(--bg2); }
+/* Long words (shop names without spaces, phone numbers) never widen the card. */
+.card-head h2, .note, .visit, .row-sub { overflow-wrap: anywhere; }
+/* Wide selects in the manager's add-agent form. */
+.inline-form > * { min-width: 0; }
+
+@media (max-width: 360px) {
+    .view { padding-left: 10px; padding-right: 10px; }
+    .tabs button { font-size: 10px; }
+    .sum-card b { font-size: 24px; }
+    .actions .btn.big { padding: 12px 10px; font-size: 15px; }
+    .topbar { padding: 8px 10px; }
+}
+
+/* Landscape phones: the sheet must not be taller than the screen minus a little backdrop. */
+@media (max-height: 480px) {
+    .sheet { max-height: 96%; padding-top: 16px; }
+    .pick-wrap { height: 60vh; }
+}
+
+/* ---------- accessibility ---------- */
+
+/* Fingers need room: chips, small buttons and the close button get bigger touch areas. */
+.chip, .btn.small, .lang-toggle, .sync-pill { min-height: 36px; }
+.sheet-close { width: 40px; height: 40px; top: 12px; right: 12px; }
+.chip.radio { display: inline-flex; align-items: center; }
+/* Pinch zoom is allowed again; a quick double tap on a button must not zoom the page. */
+html { touch-action: manipulation; }
+/* Enough contrast for the active tab and for error toasts (WCAG AA 4.5:1). */
+.tabs button.active { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.tabs button.active b { font-weight: 700; }
+.toast.error { background: #c62828; }
+/* The card gets focus when it opens (screen readers), without a ring around the whole card. */
+.sheet:focus { outline: none; }
+.row:focus-visible, .btn:focus-visible, .chip:focus-visible, .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Status text in darker shades than the pins, so it stays readable (4.5:1) on light cards. */
+.state-overdue { color: #c62828; }
+.state-today { color: #b45309; }
+.state-inactive { color: #6b7280; }
+.badge.s0 { color: #1d4ed8; }
+/* Lifted above the iPhone keyboard (--kb is set from the visual viewport in app.js). */
+.sheet { bottom: var(--kb, 0px); }
