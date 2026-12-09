@@ -153,6 +153,14 @@ public static class Migrations
             CREATE TABLE report_sent (
                 day     DATE PRIMARY KEY,
                 sent_at TIMESTAMPTZ NOT NULL DEFAULT now());"),
+
+        // Step 8 gave every visit that already existed received_at = the time of the migration, so all
+        // older visits looked "sent later" in the shop card. Those rows got exactly the migration's
+        // transaction time (the same value as applied_at of step 8): give them their own visit time.
+        (9, "fix received_at of old visits", @"
+            UPDATE visits SET received_at = visited_at
+            WHERE received_at = (SELECT applied_at FROM schema_migrations WHERE version = 8)
+              AND client_id IS NULL;"),
     };
 
     public static async Task RunAsync(NpgsqlDataSource db, ILogger log, CancellationToken ct = default)

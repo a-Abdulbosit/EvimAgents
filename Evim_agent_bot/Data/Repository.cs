@@ -334,7 +334,9 @@ public sealed class Repository
         cmd.Parameters.AddWithValue("pos", Db(Clean(input.Position, 100)));
         cmd.Parameters.AddWithValue("phone", phone);
         cmd.Parameters.AddWithValue("primary", primary);
-        var result = await cmd.ExecuteScalarAsync(ct);
+        object? result;
+        try { result = await cmd.ExecuteScalarAsync(ct); }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return null; } // no such shop
         if (result is null) return null;
 
         await tx.CommitAsync(ct);
@@ -493,21 +495,6 @@ public sealed class Repository
         return list;
     }
 
-    /// <summary>Active agents with how many shops are due today (for morning reminders).</summary>
-    public async Task<List<(Agent Agent, int Due)>> GetDueCountsAsync(CancellationToken ct = default)
-    {
-        var list = new List<(Agent, int)>();
-        await using var cmd = _db.CreateCommand(@"
-            SELECT a.telegram_id, a.name, a.phone, a.role, a.language, a.active,
-                   (SELECT count(*) FROM shops s WHERE s.status <> 2
-                      AND (s.next_visit_on IS NULL OR s.next_visit_on <= @today))
-            FROM agents a WHERE a.active");
-        cmd.Parameters.AddWithValue("today", TodayInTashkent);
-        await using var r = await cmd.ExecuteReaderAsync(ct);
-        while (await r.ReadAsync(ct)) list.Add((ReadAgent(r), (int)r.GetInt64(6)));
-        return list;
-    }
-
     // ---------------------------------------------------------------- photos
 
     public async Task<Guid> SavePhotoAsync(byte[] content, CancellationToken ct = default)
@@ -519,6 +506,13 @@ public sealed class Repository
         cmd.Parameters.AddWithValue("content", content);
         await cmd.ExecuteNonQueryAsync(ct);
         return id;
+    }
+
+    public async Task<bool> PhotoExistsAsync(Guid id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("SELECT EXISTS (SELECT 1 FROM photos WHERE id = @id)");
+        cmd.Parameters.AddWithValue("id", id);
+        return (bool)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
     public async Task<byte[]?> GetPhotoAsync(Guid id, CancellationToken ct = default)

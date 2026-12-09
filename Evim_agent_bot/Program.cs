@@ -225,6 +225,7 @@ api.MapPost("/shops", async (CreateShopRequest req, ClaimsPrincipal user, Reposi
     if (!Enum.IsDefined(typeof(ShopStatus), req.Status)) return Error("status");
     if (req.Contact?.Phone is { Length: > 0 } p && PhoneNumber.NormalizeUz(p) is null) return Error("phone");
     if (req.Priority is { } prio && !Priorities.All.Contains(prio)) return Error("priority");
+    if (req.PhotoId is { } shopPhoto && !await repo.PhotoExistsAsync(shopPhoto, http.RequestAborted)) return Error("photo");
 
     if (!req.Force)
     {
@@ -263,7 +264,8 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
 {
     var outcome = req.Outcome ?? VisitOutcomes.Visited;
     if (!VisitOutcomes.All.Contains(outcome)) return Error("outcome");
-    if (req.PhotoId is null) return Error("photo_required"); // proof the agent was really there
+    if (req.PhotoId is not { } photoId) return Error("photo_required"); // proof the agent was really there
+    if (!await repo.PhotoExistsAsync(photoId, http.RequestAborted)) return Error("photo");
     if (req.Comment is { Length: > 2000 }) return Error("comment");
     // A check-in saved without internet comes later with its real time: accepted for 3 days.
     // A phone clock running fast must not put a visit in the future.

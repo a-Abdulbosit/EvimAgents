@@ -1,4 +1,5 @@
 using Evim_agent_bot.Data;
+using Evim_agent_bot.Services;
 using Telegram.Bot;
 using Telegram.Bot.Types.Enums;
 
@@ -38,9 +39,12 @@ public sealed class ReminderService : BackgroundService
 
             try
             {
-                foreach (var (agent, due) in await _repo.GetDueCountsAsync(stoppingToken))
+                // The same count as the "Today" screen: due shops in today's zones (or in Tashkent).
+                var (dueShops, _) = await DayPlan.DueTodayAsync(_repo, stoppingToken);
+                var due = dueShops.Count;
+                if (due == 0) continue;
+                foreach (var agent in (await _repo.ListAgentsAsync(stoppingToken)).Where(a => a.Active))
                 {
-                    if (due == 0) continue;
                     try
                     {
                         await _bot.SendMessage(agent.TelegramId, BotText.Get("reminder", agent.Language, due),

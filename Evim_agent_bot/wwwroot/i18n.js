@@ -56,7 +56,7 @@ window.I18N = {
         due_today: "сегодня",
         in_days: "через {n} дн.",
         last_comment: "Последний комментарий",
-        km: "{n} км", m: "{n} м",
+        km: "{n}\u00a0км", m: "{n}\u00a0м",
 
         contacts: "Контакты",
         add_contact: "+ Контакт",
@@ -96,7 +96,7 @@ window.I18N = {
         err_name: "Введите название (2–200 символов)",
         err_phone: "Неверный номер: нужно 9 цифр, например 901234567",
         err_location: "Нет локации. Нажмите «Моё место».",
-        err_photo_size: "Фото слишком большое", err_photo_type: "Это не фото",
+        err_photo_size: "Фото слишком большое", err_photo_type: "Это не фото", err_photo: "Фото не загрузилось, сделайте его ещё раз",
         err_next_visit_on: "Неверная дата следующего визита",
         err_photo_required: "Сделайте фото на месте визита",
 
@@ -209,7 +209,7 @@ window.I18N = {
         due_today: "bugun",
         in_days: "{n} kundan keyin",
         last_comment: "Oxirgi izoh",
-        km: "{n} km", m: "{n} m",
+        km: "{n}\u00a0km", m: "{n}\u00a0m",
 
         contacts: "Kontaktlar",
         add_contact: "+ Kontakt",
@@ -249,7 +249,7 @@ window.I18N = {
         err_name: "Nomini kiriting (2–200 belgi)",
         err_phone: "Raqam noto'g'ri: 9 ta raqam kerak, masalan 901234567",
         err_location: "Lokatsiya yo'q. «Joyim» tugmasini bosing.",
-        err_photo_size: "Rasm juda katta", err_photo_type: "Bu rasm emas",
+        err_photo_size: "Rasm juda katta", err_photo_type: "Bu rasm emas", err_photo: "Rasm yuklanmadi, qaytadan suratga oling",
         err_next_visit_on: "Keyingi tashrif sanasi noto'g'ri",
         err_photo_required: "Tashrif joyida surat oling",
 

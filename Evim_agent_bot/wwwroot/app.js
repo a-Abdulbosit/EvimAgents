@@ -89,8 +89,14 @@ async function api(method, url, body, timeoutMs) {
         window.location.reload() // session ended: log in again
         throw { status: 401 }
     }
-    const text = await res.text()
-    const data = text ? JSON.parse(text) : null
+    const text = await res.text().catch(() => "")
+    let data = null
+    try {
+        data = text ? JSON.parse(text) : null
+    } catch {
+        // Not JSON: an error page from the web server (e.g. 502 while the app restarts).
+        if (res.ok) throw { status: res.status, message: t("error") }
+    }
     if (!res.ok) throw { status: res.status, data, message: errorText(data, res.status) }
     return data
 }
@@ -291,9 +297,14 @@ async function loginOnline() {
         return me && (!tg || me.id === tgId) ? me : null
     }
 
+    const tgUserId = tg && tg.initDataUnsafe.user ? tg.initDataUnsafe.user.id : null
     try {
-        state.me = await api("GET", "/api/me")
-        return
+        const me = await api("GET", "/api/me")
+        // In Telegram the session must belong to the account that opened the app (one phone, two accounts).
+        if (!tg || me.id === tgUserId) {
+            state.me = me
+            return
+        }
     } catch (e) {
         if (e.status === 0 && offlineMe()) {
             state.me = offlineMe()
@@ -603,7 +614,8 @@ function setSelecting(on) {
 async function deleteSelected() {
     const shops = state.shops.filter((s) => state.selected.has(s.id))
     if (!shops.length) return
-    const names = shops.slice(0, 15).map((s) => "• " + s.name).join("\n") + (shops.length > 15 ? `\n… +${shops.length - 15}` : "")
+    const short = (n) => (n.length > 30 ? n.slice(0, 29) + "…" : n)
+    const names = shops.slice(0, 5).map((s) => "• " + short(s.name)).join("\n") + (shops.length > 5 ? `\n… +${shops.length - 5}` : "")
     if (!(await confirmAsync(t("delete_many_confirm", { n: shops.length }) + "\n\n" + names))) return
     try {
         const res = await api("POST", "/api/admin/shops/delete", { ids: shops.map((s) => s.id) })
@@ -618,12 +630,15 @@ async function deleteSelected() {
     }
 }
 
+let todaySeq = 0
 async function renderToday() {
     renderSummary()
     const pos = state.myPos
     const qs = pos ? `?lat=${pos.lat}&lng=${pos.lng}` : ""
+    const seq = ++todaySeq
     try {
         const data = await api("GET", "/api/route/today" + qs)
+        if (seq !== todaySeq) return // a newer request is on its way
         const zoneText = data.zones && data.zones.length ? t("today_zone", { names: data.zones.join(", ") }) + " · " : ""
         $("todaySubtitle").textContent = zoneText + (data.shops.length
             ? (data.zones && data.zones.length
@@ -637,6 +652,7 @@ async function renderToday() {
             ? data.shops.map((s, i) => shopRow(s, `<span class="num">${i + 1}</span>`)).join("")
             : `<div class="empty">${esc(t("today_empty"))}</div>`
     } catch (e) {
+        if (seq !== todaySeq) return
         if (e.status === 0 && state.shops.length) return renderTodayOffline()
         if (e.message) toast(e.message, true)
     }
@@ -927,6 +943,13 @@ async function initMap() {
         return
     }
     map = newMap("map")
+    // The map style comes from the internet: say so if it cannot load instead of showing an empty grey area.
+    let mapErrorShown = false
+    map.on("error", () => {
+        if (mapErrorShown || map.isStyleLoaded()) return
+        mapErrorShown = true
+        toast(t("map_failed"), true)
+    })
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right")
     map.addControl(locateButton((pos) => map.easeTo({ center: [pos.lng, pos.lat], zoom: Math.max(map.getZoom(), 15), duration: 600 })), "top-right")
     map.addControl(filterButton(), "top-right")
@@ -1141,10 +1164,15 @@ function closeSheet() {
 
 let currentShop = null
 
+let openShopSeq = 0
 async function openShop(id) {
+    const seq = ++openShopSeq
     try {
-        currentShop = await api("GET", `/api/shops/${id}`, undefined, 15000)
+        const data = await api("GET", `/api/shops/${id}`, undefined, 15000)
+        if (seq !== openShopSeq) return // another shop was tapped meanwhile
+        currentShop = data
     } catch (e) {
+        if (seq !== openShopSeq) return
         // No internet: open the card from the saved list so the agent can still check in.
         const shop = e.status === 0 && state.shops.find((s) => s.id === Number(id))
         if (!shop) return toast(e.message, true)
@@ -1301,8 +1329,11 @@ async function takePhoto() {
 // Step 1 of a visit: take the photo on the spot.
 async function startCheckIn() {
     const shop = currentShop
-    const photo = await takePhoto()
+    let photo = await takePhoto()
     if (!photo || currentShop !== shop) return
+    // A picture from the phone's own camera app (iPhone: 4000 px, several MB) is shrunk like the in-app camera's.
+    if (photo instanceof File) photo = await resizeImage(photo, 1600).catch(() => photo)
+    if (currentShop !== shop) return
     state.visitPhoto = photo
     renderCheckInForm()
 }
@@ -1331,6 +1362,11 @@ function renderCheckInForm() {
                 <input type="date" name="nextVisitOn" value="${nextDefault}" min="${state.today}"></label>
             <button class="btn primary block big" type="submit">${IC.check}${esc(t("save"))}</button>
         </form>`)
+    // after openSheet, which runs the previous sheet's closers
+    sheetClosers.add(function freePreview() {
+        sheetClosers.delete(freePreview)
+        URL.revokeObjectURL(previewUrl)
+    })
     $("retakeBtn").addEventListener("click", startCheckIn)
 
     $("checkInForm").addEventListener("submit", async (event) => {
@@ -1377,8 +1413,8 @@ function renderCheckInForm() {
             await openShop(shop.id)
             if (state.view === "today") renderToday()
         } catch (e) {
-            if (e.status === 0) {
-                // Weak or no internet: keep it on the phone and send it later.
+            if (e.status === 0 || [502, 503, 504].includes(e.status)) {
+                // Weak or no internet, or the server is restarting: keep it on the phone and send it later.
                 item.queued = true
                 await queueAdd(item)
                 haptic()
@@ -1483,7 +1519,7 @@ async function flushQueue() {
                 await queueDelete(it.clientId)
                 sent++
             } catch (e) {
-                if (e.status === 0 || e.status === 401 || e.status >= 500 || e.status === 429) {
+                if (e.status === 0 || e.status === 401 || e.status >= 500 || e.status === 429 || e.status === undefined) {
                     if (it.photoId) await queueTx("readwrite", (s) => s.put(it)) // keep the uploaded photo id
                     break // still offline: try again later
                 }
@@ -1658,7 +1694,16 @@ function renderContactForm(contact) {
 }
 
 function confirmAsync(message) {
-    return new Promise((resolve) => (tg && tg.showConfirm ? tg.showConfirm(message, resolve) : resolve(window.confirm(message))))
+    return new Promise((resolve) => {
+        if (tg && tg.showConfirm) {
+            // Telegram refuses a popup text over 256 characters (and old Telegram apps have no popups).
+            const text = message.length > 256 ? message.slice(0, 254) + "…" : message
+            try {
+                return tg.showConfirm(text, (ok) => resolve(!!ok))
+            } catch { /* fall back to the browser's dialog */ }
+        }
+        resolve(window.confirm(message))
+    })
 }
 
 async function onSheetClick(event) {
