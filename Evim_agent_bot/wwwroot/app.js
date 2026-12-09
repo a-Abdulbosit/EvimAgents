@@ -1125,6 +1125,7 @@ function openSheet(html) {
     $("sheetBody").querySelectorAll("textarea").forEach(autoGrow)
     $("sheet").hidden = false
     $("sheetBackdrop").hidden = false
+    document.body.classList.add("sheet-open") // iPhone: the page behind must not scroll
     $("sheet").scrollTop = 0
     if (tg) tg.BackButton.show()
 }
@@ -1134,6 +1135,7 @@ function closeSheet() {
     runSheetClosers()
     $("sheet").hidden = true
     $("sheetBackdrop").hidden = true
+    document.body.classList.remove("sheet-open")
     if (tg) tg.BackButton.hide()
 }
 
@@ -1869,6 +1871,8 @@ function bindEvents() {
     })
     $("sheetClose").addEventListener("click", closeSheet)
     $("sheetBackdrop").addEventListener("click", closeSheet)
+    // iPhone: a swipe on the dimmed area would scroll the list behind the card.
+    $("sheetBackdrop").addEventListener("touchmove", (e) => e.preventDefault(), { passive: false })
     if (tg) tg.BackButton.onClick(closeSheet)
     $("addForm").addEventListener("submit", submitAddForm)
     document.querySelectorAll("[data-photo-input]").forEach((input) =>

@@ -555,3 +555,19 @@ h2.spaced { margin-top: 22px; }
 /* shop card: space between "Show on map" and the facts; a lone last fact takes the full row */
 .sheet .btn.block + .facts { margin-top: 14px; }
 .facts > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+/* ---------- iPhone ---------- */
+
+/* While a card is open only the card scrolls: the list behind is frozen and a scroll that
+   reaches the card's end does not pass to the page (iOS scroll chaining). */
+body.sheet-open .view { overflow: hidden; }
+html, body { overscroll-behavior: none; }
+.sheet { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.view { overscroll-behavior: contain; }
+.sheet-backdrop { touch-action: none; }
+/* iOS zooms the page into any text field smaller than 16px and does not zoom back. */
+.search, .form input, .form select, .form textarea, .inline-form input, .inline-form select,
+.login-box input, .filter-row select { font-size: 16px; }
+.filter-row select { padding: 7px 22px 7px 9px; background-position: calc(100% - 12px) 50%, calc(100% - 7px) 50%; }
+/* Tap feedback without the grey iOS flash; no text selection popping up on long press of buttons. */
+.btn, .chip, .row, .tabs button, .sum-card { -webkit-user-select: none; user-select: none; }
