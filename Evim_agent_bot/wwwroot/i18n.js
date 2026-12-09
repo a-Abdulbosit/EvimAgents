@@ -23,7 +23,7 @@ window.I18N = {
         no_gps: "Нет геолокации: порядок по дате визита.",
 
         search: "Поиск: название, телефон, район",
-        nothing_found: "Ничего не найдено.",
+        nothing_found: "Ничего не найдено.", shown_of: "Показаны первые {n} из {total}. Уточните поиск или фильтр.",
 
         add_title: "Новый магазин",
         shop_name: "Название магазина",
@@ -65,7 +65,7 @@ window.I18N = {
         no_visits: "Визитов ещё не было.",
         check_in: "Отметить визит",
         route: "Маршрут",
-        call: "📞",
+        call: "📞", call_to: "Позвонить {phone}", close: "Закрыть", change_language: "Сменить язык", menu: "Меню", legend_title: "Что значат цвета",
         edit: "Изменить",
         delete: "Удалить",
         delete_confirm: "Удалить магазин и всю его историю?",
@@ -87,7 +87,7 @@ window.I18N = {
         telegram_id: "Telegram ID",
         name: "Имя",
         add: "Добавить",
-        role_agent: "Агент", role_manager: "Менеджер",
+        role_agent: "Агент", role_manager: "Менеджер", role: "Роль",
         active: "Активен", inactive: "Отключён",
         disable: "Отключить", enable: "Включить",
         stats_agent: "Агент", stats_today: "Визиты сегодня", stats_week: "За 7 дней", stats_found: "Нашёл магазинов", stats_found_week: "Нашёл за 7 дней",
@@ -176,7 +176,7 @@ window.I18N = {
         no_gps: "Geolokatsiya yo'q: tashrif sanasi bo'yicha.",
 
         search: "Qidirish: nomi, telefon, tuman",
-        nothing_found: "Hech narsa topilmadi.",
+        nothing_found: "Hech narsa topilmadi.", shown_of: "{total} tadan birinchi {n} tasi ko'rsatilgan. Qidiruv yoki filtrni aniqlashtiring.",
 
         add_title: "Yangi do'kon",
         shop_name: "Do'kon nomi",
@@ -218,7 +218,7 @@ window.I18N = {
         no_visits: "Hali tashrif bo'lmagan.",
         check_in: "Tashrifni belgilash",
         route: "Marshrut",
-        call: "📞",
+        call: "📞", call_to: "Qo'ng'iroq qilish {phone}", close: "Yopish", change_language: "Tilni o'zgartirish", menu: "Menyu", legend_title: "Ranglar nimani bildiradi",
         edit: "O'zgartirish",
         delete: "O'chirish",
         delete_confirm: "Do'kon va uning butun tarixi o'chirilsinmi?",
@@ -240,7 +240,7 @@ window.I18N = {
         telegram_id: "Telegram ID",
         name: "Ism",
         add: "Qo'shish",
-        role_agent: "Agent", role_manager: "Menejer",
+        role_agent: "Agent", role_manager: "Menejer", role: "Rol",
         active: "Faol", inactive: "O'chirilgan",
         disable: "O'chirish", enable: "Yoqish",
         stats_agent: "Agent", stats_today: "Bugungi tashriflar", stats_week: "7 kunda", stats_found: "Topgan do'konlar", stats_found_week: "7 kunda topgan",

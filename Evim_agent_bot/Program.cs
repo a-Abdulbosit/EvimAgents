@@ -56,7 +56,20 @@ builder.Services
         // A deactivated agent loses access at once, not when the cookie expires.
         o.Events.OnValidatePrincipal = async ctx =>
         {
-            if (!long.TryParse(ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id)) return; // password login
+            if (!long.TryParse(ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
+            {
+                // Password login: ends when the password is changed or removed, and after 7 days at most
+                // (the cookie's sliding expiry alone would keep it alive for as long as it is used).
+                var issued = long.TryParse(ctx.Principal?.FindFirstValue("issued"), out var at) ? at : 0;
+                if (string.IsNullOrEmpty(options.AdminPassword) ||
+                    ctx.Principal?.FindFirstValue("pwd") != PasswordStamp(options.AdminPassword) ||
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds() - issued > (long)TimeSpan.FromDays(7).TotalSeconds)
+                {
+                    ctx.RejectPrincipal();
+                    await ctx.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                }
+                return;
+            }
             var agent = await ctx.HttpContext.RequestServices.GetRequiredService<AccessService>().GetAgentAsync(id);
             if (agent is null || agent.Role != ctx.Principal!.FindFirstValue(ClaimTypes.Role))
             {
@@ -165,7 +178,9 @@ app.MapPost("/auth/password", async (PasswordLoginRequest req, HttpContext http)
         SHA256.HashData(Encoding.UTF8.GetBytes(options.AdminPassword)));
     if (!ok) return Results.Unauthorized();
 
-    await SignInAsync(http, "admin", "Менеджер", Roles.Manager);
+    await SignInAsync(http, "admin", "Менеджер", Roles.Manager,
+        new Claim("pwd", PasswordStamp(options.AdminPassword)),
+        new Claim("issued", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()));
     return Results.Ok(MeResponse(null, "Менеджер", Roles.Manager, "ru"));
 }).RequireRateLimiting("login");
 
@@ -415,6 +430,10 @@ static List<ShopSummary> ForViewer(IEnumerable<ShopSummary> shops, ClaimsPrincip
 static object MeResponse(long? id, string name, string role, string language) =>
     new { id, name, role, language };
 
+// Fingerprint of the admin password kept in the (encrypted) cookie: a changed password ends old sessions.
+static string PasswordStamp(string password) =>
+    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("evim-admin-session:" + password)))[..32];
+
 static IResult Error(string code) => Results.BadRequest(new { error = code });
 
 static async Task<IResult> SaveZone(long? id, SaveZoneRequest req, Repository repo, HttpContext http)
@@ -442,14 +461,14 @@ static async Task<IResult> SaveContact(long shopId, long? contactId, ContactInpu
     return id is null ? Results.NotFound() : Results.Ok(new { id });
 }
 
-static Task SignInAsync(HttpContext http, string id, string name, string role)
+static Task SignInAsync(HttpContext http, string id, string name, string role, params Claim[] extra)
 {
     var identity = new ClaimsIdentity(new[]
     {
         new Claim(ClaimTypes.NameIdentifier, id),
         new Claim(ClaimTypes.Name, name),
         new Claim(ClaimTypes.Role, role),
-    }, CookieAuthenticationDefaults.AuthenticationScheme);
+    }.Concat(extra), CookieAuthenticationDefaults.AuthenticationScheme);
     return http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
 }
 

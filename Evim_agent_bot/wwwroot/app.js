@@ -243,7 +243,11 @@ async function uploadPhoto(file) {
 function applyLanguage() {
     document.documentElement.lang = state.lang
     document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)))
-    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => (el.placeholder = t(el.dataset.i18nPlaceholder)))
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+        el.placeholder = t(el.dataset.i18nPlaceholder)
+        if (!el.closest("label")) el.setAttribute("aria-label", el.placeholder) // no visible label: screen readers read this
+    })
+    document.querySelectorAll("[data-i18n-label]").forEach((el) => el.setAttribute("aria-label", t(el.dataset.i18nLabel)))
     $("langToggle").textContent = state.lang === "ru" ? "UZ" : "RU"
     $("topbarTitle").textContent = state.me && state.me.name ? t("hello", { name: state.me.name }) : t("app_title")
 
@@ -458,7 +462,8 @@ function filterOptions() {
 
 function renderFilterRow() {
     const o = filterOptions()
-    const sel = (name, list) => `<select data-f="${name}" class="${name !== "sort" && state[name] ? "on" : ""}">${list.map(([v, label]) =>
+    const names = { prio: "priority", zone: "district", sort: "sort" }
+    const sel = (name, list) => `<select data-f="${name}" aria-label="${esc(t(names[name]))}" class="${name !== "sort" && state[name] ? "on" : ""}">${list.map(([v, label]) =>
         `<option value="${esc(v)}" ${String(state[name]) === v ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>`
     $("shopFilterRow").innerHTML = sel("prio", o.prio) + (state.zones.length ? sel("zone", o.zone) : "") + sel("sort", o.sort)
     const btn = document.querySelector(".map-filter-btn")
@@ -498,7 +503,7 @@ function openMapFilters() {
 function filterButton() {
     const div = document.createElement("div")
     div.className = "maplibregl-ctrl maplibregl-ctrl-group"
-    div.innerHTML = `<button type="button" class="locate-btn filter-btn map-filter-btn ${filtersOn() ? "on" : ""}" aria-label="filter">${IC.funnel}</button>`
+    div.innerHTML = `<button type="button" class="locate-btn filter-btn map-filter-btn ${filtersOn() ? "on" : ""}" aria-label="${esc(t("filters"))}">${IC.funnel}</button>`
     div.firstElementChild.addEventListener("click", openMapFilters)
     return { onAdd: () => div, onRemove: () => div.remove() }
 }
@@ -555,12 +560,12 @@ function shopRow(shop, extra = "") {
         <div class="row ${state.selecting && state.selected.has(shop.id) ? "selected" : ""}" ${state.selecting && !extra ? `data-select="${shop.id}"` : `data-shop="${shop.id}"`}>
             ${state.selecting && !extra ? `<span class="check-box">${IC.check}</span>` : ""}
             <span class="avatar ${st}">${visitedToday(shop) ? IC.check : IC.shop}</span>
-            <div class="row-main">
+            <div class="row-main" role="button" tabindex="0" ${state.selecting && !extra ? `aria-pressed="${state.selected.has(shop.id)}"` : ""}>
                 <div class="row-title">${extra}${prioBadge(shop)}${esc(shop.name)}</div>
                 <div class="row-sub">${esc(nextVisitText(shop))}${dist != null ? " · " + esc(formatDistance(dist)) : ""}</div>
                 ${shop.lastComment ? `<div class="row-comment">💬 ${esc(shop.lastComment)}</div>` : ""}
             </div>
-            ${shop.primaryPhone ? `<a class="icon-btn" href="tel:${esc(shop.primaryPhone)}" data-stop>${IC.phone}</a>` : ""}
+            ${shop.primaryPhone ? `<a class="icon-btn" href="tel:${esc(shop.primaryPhone)}" data-stop aria-label="${esc(t("call_to", { phone: shop.primaryPhone }))}">${IC.phone}</a>` : ""}
         </div>`
 }
 
@@ -590,7 +595,8 @@ function renderShopList() {
             (digits.length >= 3 && (s.primaryPhone || "").replace(/\D/g, "").includes(digits)))
         .sort(sorts[state.sort] || sorts.urgency)
     $("shopList").innerHTML = list.length
-        ? list.slice(0, 300).map((s) => shopRow(s)).join("")
+        ? list.slice(0, 300).map((s) => shopRow(s)).join("") +
+            (list.length > 300 ? `<div class="empty">${esc(t("shown_of", { n: 300, total: list.length }))}</div>` : "")
         : `<div class="empty">${esc(t("nothing_found"))}</div>`
     state.visibleList = list.slice(0, 300)
     renderBulkBar()
@@ -932,7 +938,7 @@ function openZoneEditor(zone) {
 function legendButton() {
     const div = document.createElement("div")
     div.className = "maplibregl-ctrl maplibregl-ctrl-group"
-    div.innerHTML = `<button type="button" class="locate-btn legend-btn" aria-label="?">?</button>`
+    div.innerHTML = `<button type="button" class="locate-btn legend-btn" aria-label="${esc(t("legend_title"))}">?</button>`
     div.firstElementChild.addEventListener("click", () => ($("mapLegend").hidden = !$("mapLegend").hidden))
     return { onAdd: () => div, onRemove: () => div.remove() }
 }
@@ -1142,14 +1148,22 @@ function autoGrow(el) {
     el.style.height = Math.min(el.scrollHeight + 2, 320) + "px"
 }
 
+let sheetReturnFocus = null
 function openSheet(html) {
     runSheetClosers()
+    if ($("sheet").hidden) sheetReturnFocus = document.activeElement
     $("sheetBody").innerHTML = html
     $("sheetBody").querySelectorAll("textarea").forEach(autoGrow)
     $("sheet").hidden = false
     $("sheetBackdrop").hidden = false
     document.body.classList.add("sheet-open") // iPhone: the page behind must not scroll
     $("sheet").scrollTop = 0
+    const title = $("sheetBody").querySelector("h2")
+    if (title) {
+        title.id = "sheetTitle"
+        $("sheet").setAttribute("aria-labelledby", "sheetTitle")
+    }
+    $("sheet").focus({ preventScroll: true }) // screen readers start reading the card, not the page behind
     if (tg) tg.BackButton.show()
 }
 
@@ -1160,6 +1174,8 @@ function closeSheet() {
     $("sheetBackdrop").hidden = true
     document.body.classList.remove("sheet-open")
     if (tg) tg.BackButton.hide()
+    if (sheetReturnFocus && document.contains(sheetReturnFocus)) sheetReturnFocus.focus({ preventScroll: true })
+    sheetReturnFocus = null
 }
 
 let currentShop = null
@@ -1234,11 +1250,11 @@ function renderShopSheet() {
         </div>
         ${contacts.map((c) => `
             <div class="row">
-                <div class="row-main" data-action="edit-contact" data-contact="${c.id}">
+                <div class="row-main" data-action="edit-contact" data-contact="${c.id}" role="button" tabindex="0">
                     <div class="row-title">${esc(c.name || c.phone)} ${c.isPrimary ? `<small class="tag">${esc(t("primary"))}</small>` : ""}</div>
                     <div class="row-sub">${[c.name ? c.phone : "", c.position || ""].filter(Boolean).map(esc).join(" · ")}</div>
                 </div>
-                <a class="icon-btn" href="tel:${esc(c.phone)}">${IC.phone}</a>
+                <a class="icon-btn" href="tel:${esc(c.phone)}" aria-label="${esc(t("call_to", { phone: c.phone }))}">${IC.phone}</a>
             </div>`).join("")}
 
         <h3>${esc(t("visits"))}</h3>
@@ -1903,6 +1919,7 @@ function bindEvents() {
             if (state.selected.has(id)) state.selected.delete(id)
             else state.selected.add(id)
             pick.classList.toggle("selected")
+            pick.querySelector(".row-main").setAttribute("aria-pressed", String(state.selected.has(id)))
             renderBulkBar()
             return
         }
@@ -1915,10 +1932,31 @@ function bindEvents() {
         if (e.target.tagName === "TEXTAREA") autoGrow(e.target)
     })
     $("sheetClose").addEventListener("click", closeSheet)
+    // Keyboard: Escape closes the card; Enter or Space on a row opens it (rows are role="button").
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && (!$("sheet").hidden || cameraCancel)) return closeSheet()
+        if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches('[role="button"]:not(button)')) {
+            e.preventDefault()
+            e.target.click()
+        }
+    })
     $("sheetBackdrop").addEventListener("click", closeSheet)
     // iPhone: a swipe on the dimmed area would scroll the list behind the card.
     $("sheetBackdrop").addEventListener("touchmove", (e) => e.preventDefault(), { passive: false })
     if (tg) tg.BackButton.onClick(closeSheet)
+    // iPhone: the on-screen keyboard covers the bottom of the page but not the layout, so a card
+    // fixed to the bottom would hide the field being typed in. Lift the card above the keyboard.
+    if (window.visualViewport) {
+        const vv = window.visualViewport
+        const lift = () => document.documentElement.style.setProperty("--kb",
+            Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) + "px")
+        vv.addEventListener("resize", lift)
+        vv.addEventListener("scroll", lift)
+    }
+    $("sheet").addEventListener("focusin", (e) => {
+        if (!e.target.matches("input, textarea, select")) return
+        setTimeout(() => e.target.scrollIntoView({ block: "center", behavior: "smooth" }), 300)
+    })
     $("addForm").addEventListener("submit", submitAddForm)
     document.querySelectorAll("[data-photo-input]").forEach((input) =>
         input.addEventListener("change", (e) => e.target.files[0] && setAddPhoto(e.target.files[0])))

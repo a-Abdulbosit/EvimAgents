@@ -4,7 +4,7 @@
     --bg: var(--tg-theme-bg-color, #ffffff);
     --bg2: var(--tg-theme-secondary-bg-color, #f2f4f8);
     --text: var(--tg-theme-text-color, #0f172a);
-    --muted: var(--tg-theme-hint-color, #64748b);
+    --muted: var(--tg-theme-hint-color, #566375);
     --link: var(--tg-theme-link-color, #2563eb);
     --accent: var(--tg-theme-button-color, #2563eb);
     --accent-text: var(--tg-theme-button-text-color, #ffffff);
@@ -604,3 +604,26 @@ html, body { overscroll-behavior: none; }
     .sheet { max-height: 96%; padding-top: 16px; }
     .pick-wrap { height: 60vh; }
 }
+
+/* ---------- accessibility ---------- */
+
+/* Fingers need room: chips, small buttons and the close button get bigger touch areas. */
+.chip, .btn.small, .lang-toggle, .sync-pill { min-height: 36px; }
+.sheet-close { width: 40px; height: 40px; top: 12px; right: 12px; }
+.chip.radio { display: inline-flex; align-items: center; }
+/* Pinch zoom is allowed again; a quick double tap on a button must not zoom the page. */
+html { touch-action: manipulation; }
+/* Enough contrast for the active tab and for error toasts (WCAG AA 4.5:1). */
+.tabs button.active { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.tabs button.active b { font-weight: 700; }
+.toast.error { background: #c62828; }
+/* The card gets focus when it opens (screen readers), without a ring around the whole card. */
+.sheet:focus { outline: none; }
+.row:focus-visible, .btn:focus-visible, .chip:focus-visible, .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Status text in darker shades than the pins, so it stays readable (4.5:1) on light cards. */
+.state-overdue { color: #c62828; }
+.state-today { color: #b45309; }
+.state-inactive { color: #6b7280; }
+.badge.s0 { color: #1d4ed8; }
+/* Lifted above the iPhone keyboard (--kb is set from the visual viewport in app.js). */
+.sheet { bottom: var(--kb, 0px); }
