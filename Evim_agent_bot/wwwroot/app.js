@@ -1280,11 +1280,18 @@ function renderShopSheet() {
 }
 
 // ---------------------------------------------------------------- in-app camera
-// Telegram on Android ignores the "camera" hint of a file field and shows its gallery, so we
-// open the camera ourselves. If the phone does not allow it, we fall back to the file field.
+// Telegram on Android ignores the "camera" hint of a file field and shows its gallery, so there we
+// open the camera ourselves. Telegram on iPhone is the other way round: its web view refuses the
+// in-app camera even when Telegram is allowed the camera in iOS settings, but the file field with
+// the "camera" hint opens the real camera. So iPhones always use the file field.
 
 let cameraCancel = null
 
+const isIOS = (tg && tg.platform === "ios") ||
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+
+// Must run inside the tap that asked for the photo: iPhones ignore a file picker opened later.
 function pickFile(capture) {
     return new Promise((resolve) => {
         const input = document.createElement("input")
@@ -1292,25 +1299,48 @@ function pickFile(capture) {
         input.accept = "image/*"
         if (capture) input.setAttribute("capture", "environment")
         input.addEventListener("change", () => resolve(input.files[0] || null))
+        input.addEventListener("cancel", () => resolve(null))
         input.click()
     })
 }
 
-async function takePhoto() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return pickFile(true)
-    let stream
+async function openStream() {
     try {
-        stream = await navigator.mediaDevices.getUserMedia({
+        return await navigator.mediaDevices.getUserMedia({
             video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
             audio: false,
         })
-    } catch {
-        toast(t("camera_denied"), true)
-        return pickFile(true)
+    } catch (err) {
+        // Some cameras reject the size hints; try once more with no hints.
+        if (err && (err.name === "OverconstrainedError" || err.name === "NotFoundError"))
+            return navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+        throw err
+    }
+}
+
+// Only a refusal is about permissions; anything else is not the phone settings' fault.
+function cameraErrorText(err) {
+    const name = err && err.name
+    if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") return t("camera_denied")
+    if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError") return t("camera_busy")
+    return t("camera_failed")
+}
+
+async function takePhoto() {
+    if (isIOS || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return pickFile(true)
+    let stream
+    try {
+        stream = await openStream()
+    } catch (err) {
+        console.warn("camera", err)
+        return cameraFallback(cameraErrorText(err))
     }
     const el = $("camera")
     const video = $("cameraVideo")
     video.srcObject = stream
+    video.hidden = false
+    $("cameraShot").hidden = false
+    $("cameraFallback").hidden = true
     el.hidden = false
     if (tg) tg.BackButton.show()
     await video.play().catch(() => {})
@@ -1339,6 +1369,32 @@ async function takePhoto() {
             haptic("success")
             canvas.toBlob((blob) => stop(blob), "image/jpeg", 0.85)
         }
+    })
+}
+
+// The in-app camera did not start. The first tap is used up by then, so the phone's own camera
+// is offered behind a button: a file picker opened without a fresh tap is ignored.
+function cameraFallback(message) {
+    const el = $("camera")
+    $("cameraVideo").hidden = true
+    $("cameraShot").hidden = true
+    $("cameraFallbackText").textContent = message
+    $("cameraFallback").hidden = false
+    el.hidden = false
+    if (tg) tg.BackButton.show()
+
+    return new Promise((resolve) => {
+        const stop = (result) => {
+            el.hidden = true
+            cameraCancel = null
+            $("cameraPick").onclick = null
+            $("cameraClose").onclick = null
+            if (tg && $("sheet").hidden) tg.BackButton.hide()
+            resolve(result)
+        }
+        cameraCancel = () => stop(null)
+        $("cameraClose").onclick = () => stop(null)
+        $("cameraPick").onclick = () => pickFile(true).then(stop)
     })
 }
 
