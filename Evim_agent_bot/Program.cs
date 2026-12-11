@@ -476,3 +476,6 @@ static Task SignInAsync(HttpContext http, string id, string name, string role, p
 
 public record TelegramLoginRequest(string? InitData);
 public record PasswordLoginRequest(string? Password);
+
+// Lets the test project start the app in memory (WebApplicationFactory<Program>).
+public partial class Program;

@@ -1364,9 +1364,9 @@ async function takePhoto() {
     $("cameraFallback").hidden = true
     el.hidden = false
     if (tg) tg.BackButton.show()
-    await video.play().catch(() => {})
 
-    return new Promise((resolve) => {
+    // Back, × and the shutter work from the moment the camera shows, also while the picture starts.
+    const shot = new Promise((resolve) => {
         const stop = (result) => {
             stream.getTracks().forEach((tr) => tr.stop())
             video.srcObject = null
@@ -1391,6 +1391,8 @@ async function takePhoto() {
             canvas.toBlob((blob) => stop(blob), "image/jpeg", 0.85)
         }
     })
+    video.play().catch(() => {})
+    return shot
 }
 
 // The in-app camera did not start. The first tap is used up by then, so the phone's own camera
