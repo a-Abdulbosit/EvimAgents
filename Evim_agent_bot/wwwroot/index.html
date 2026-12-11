@@ -168,6 +168,10 @@
     <!-- In-app camera (visits, shop photos) -->
     <div class="camera" id="camera" hidden>
         <video id="cameraVideo" autoplay playsinline muted></video>
+        <div class="camera-fallback" id="cameraFallback" hidden>
+            <p id="cameraFallbackText"></p>
+            <button type="button" class="btn primary big" id="cameraPick" data-i18n="open_phone_camera"></button>
+        </div>
         <div class="camera-bar">
             <button type="button" class="camera-close" id="cameraClose" data-i18n-label="close">×</button>
             <button type="button" class="camera-shot" id="cameraShot" data-i18n-label="take_photo"></button>

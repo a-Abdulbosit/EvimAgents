@@ -516,6 +516,10 @@ textarea { resize: none; min-height: 84px; overflow-y: auto; }
 .camera-shot:active { background: #fff; }
 .camera-close { width: 48px; height: 48px; border-radius: 50%; border: none; background: rgba(255, 255, 255, .18); color: #fff; font-size: 28px; line-height: 1; }
 .camera-spacer { width: 48px; }
+.camera video[hidden], .camera-shot[hidden] { display: none; }
+.camera-fallback { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px; text-align: center; color: #fff; }
+.camera-fallback[hidden] { display: none; }
+.camera-fallback p { margin: 0; max-width: 340px; line-height: 1.45; }
 .zones-hint { margin: -4px 0 10px; }
 h2.spaced { margin-top: 22px; }
 #zoneMap { position: absolute; inset: 0; }
