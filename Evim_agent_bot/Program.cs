@@ -365,10 +365,12 @@ var admin = app.MapGroup("/api/admin").RequireAuthorization(Roles.Manager);
 
 admin.MapGet("/agents", async (Repository repo, HttpContext http) => Results.Ok(await repo.ListAgentsAsync(http.RequestAborted)));
 
-admin.MapPost("/agents", async (SaveAgentRequest req, Repository repo, AccessService access, HttpContext http) =>
+admin.MapPost("/agents", async (SaveAgentRequest req, ClaimsPrincipal user, Repository repo, AccessService access, HttpContext http) =>
 {
     if (req.TelegramId <= 0) return Error("telegram_id");
     var role = req.Role is Roles.Manager ? Roles.Manager : Roles.Agent;
+    // A manager who switches themselves off or makes themselves an agent is locked out at once.
+    if (AgentId(user) == req.TelegramId && (!req.Active || role != Roles.Manager)) return Error("self");
     if (req.Phone is { Length: > 0 } && PhoneNumber.NormalizeUz(req.Phone) is null) return Error("phone");
     await repo.SaveAgentAsync(req.TelegramId, req.Name, req.Phone, role, req.Active, http.RequestAborted);
     access.Forget(req.TelegramId);

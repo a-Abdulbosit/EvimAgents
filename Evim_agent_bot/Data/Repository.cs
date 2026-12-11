@@ -223,6 +223,8 @@ public sealed class Repository
 
     public async Task<bool> UpdateShopAsync(long id, UpdateShopRequest req, long? changedBy, CancellationToken ct = default)
     {
+        // An empty next-visit date keeps the planned one: a shop with no date at all counts as overdue
+        // for ever (it is meant for shops that were never planned), so a cleared field must not do that.
         // A move is written to shop_location_log so it can be undone. All parts of one statement
         // see the row as it was before the update, so "old" holds the previous place.
         await using var cmd = _db.CreateCommand(@"
@@ -230,7 +232,7 @@ public sealed class Repository
             upd AS (
                 UPDATE shops SET
                     name = @name, address = @address, status = @status, notes = @notes,
-                    visit_every_days = @every, next_visit_on = @next, priority = coalesce(@prio, priority),
+                    visit_every_days = @every, next_visit_on = coalesce(@next, next_visit_on), priority = coalesce(@prio, priority),
                     latitude = coalesce(@lat, latitude), longitude = coalesce(@lng, longitude),
                     updated_at = now()
                 WHERE id = @id
