@@ -223,6 +223,8 @@ public sealed class Repository
 
     public async Task<bool> UpdateShopAsync(long id, UpdateShopRequest req, long? changedBy, CancellationToken ct = default)
     {
+        // An empty next-visit date keeps the planned one: a shop with no date at all counts as overdue
+        // for ever (it is meant for shops that were never planned), so a cleared field must not do that.
         // A move is written to shop_location_log so it can be undone. All parts of one statement
         // see the row as it was before the update, so "old" holds the previous place.
         await using var cmd = _db.CreateCommand(@"
@@ -230,7 +232,7 @@ public sealed class Repository
             upd AS (
                 UPDATE shops SET
                     name = @name, address = @address, status = @status, notes = @notes,
-                    visit_every_days = @every, next_visit_on = @next, priority = coalesce(@prio, priority),
+                    visit_every_days = @every, next_visit_on = coalesce(@next, next_visit_on), priority = coalesce(@prio, priority),
                     latitude = coalesce(@lat, latitude), longitude = coalesce(@lng, longitude),
                     updated_at = now()
                 WHERE id = @id
@@ -339,16 +341,33 @@ public sealed class Repository
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return null; } // no such shop
         if (result is null) return null;
 
+        await EnsurePrimaryAsync(conn, tx, shopId, ct);
         await tx.CommitAsync(ct);
         return (long)result;
     }
 
     public async Task<bool> DeleteContactAsync(long shopId, long contactId, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("DELETE FROM shop_contacts WHERE id = @cid AND shop_id = @shop");
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        await using var cmd = new NpgsqlCommand("DELETE FROM shop_contacts WHERE id = @cid AND shop_id = @shop", conn, tx);
         cmd.Parameters.AddWithValue("cid", contactId);
         cmd.Parameters.AddWithValue("shop", shopId);
-        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+        if (await cmd.ExecuteNonQueryAsync(ct) == 0) return false;
+        await EnsurePrimaryAsync(conn, tx, shopId, ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
+    /// <summary>A shop with contacts always has a primary one: after the primary is deleted or unticked, the oldest takes its place.</summary>
+    private static async Task EnsurePrimaryAsync(NpgsqlConnection conn, NpgsqlTransaction tx, long shopId, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(@"
+            UPDATE shop_contacts SET is_primary = TRUE
+            WHERE id = (SELECT id FROM shop_contacts WHERE shop_id = @shop ORDER BY id LIMIT 1)
+              AND NOT EXISTS (SELECT 1 FROM shop_contacts WHERE shop_id = @shop AND is_primary)", conn, tx);
+        cmd.Parameters.AddWithValue("shop", shopId);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     // ---------------------------------------------------------------- visits

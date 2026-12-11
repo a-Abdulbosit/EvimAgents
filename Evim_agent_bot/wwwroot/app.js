@@ -86,8 +86,17 @@ async function api(method, url, body, timeoutMs) {
     }
     setOffline(false)
     if (res.status === 401 && state.me) {
-        window.location.reload() // session ended: log in again
-        throw { status: 401 }
+        // Session ended: log in again. But if the login cookie is not kept at all (Telegram Web in
+        // Safari blocks it), reloading would log in and reload again for ever: stop after one try.
+        let last = 0
+        try { last = Number(sessionStorage.getItem("relogin_at")) || 0 } catch { /* no storage */ }
+        if (Date.now() - last > 60000) {
+            try { sessionStorage.setItem("relogin_at", String(Date.now())) } catch { /* no storage */ }
+            window.location.reload()
+        } else {
+            toast(t("err_session"), true)
+        }
+        throw { status: 401, message: t("err_session") }
     }
     const text = await res.text().catch(() => "")
     let data = null
@@ -653,7 +662,7 @@ async function renderToday() {
             : "")
         const btn = $("fullRouteBtn")
         btn.hidden = !data.routeUrl
-        if (data.routeUrl) btn.href = data.routeUrl
+        if (data.routeUrl) btn.href = data.routeUrl // tapped: opened with openLink (see bindEvents)
         $("todayList").innerHTML = data.shops.length
             ? data.shops.map((s, i) => shopRow(s, `<span class="num">${i + 1}</span>`)).join("")
             : `<div class="empty">${esc(t("today_empty"))}</div>`
@@ -754,6 +763,18 @@ function locateOnce() {
         if (lm.isInited) ask()
         else lm.init(ask)
     })
+}
+
+// Where the agent stands right now, for saving a check-in or a new shop: the running GPS watch if
+// its fix is under a minute old, otherwise a fresh fix (Telegram's location service first). A
+// position from long ago (another street, another shop) is never used. Gives up after 15 s.
+function freshPosition() {
+    if (state.myPos && Date.now() - (state.myPosAt || 0) < 60000) return Promise.resolve(state.myPos)
+    const before = state.myPosAt
+    return Promise.race([
+        locateOnce().then((pos) => (pos && state.myPosAt !== before ? pos : null)),
+        new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
+    ])
 }
 
 function locateButton(onClick) {
@@ -1343,9 +1364,9 @@ async function takePhoto() {
     $("cameraFallback").hidden = true
     el.hidden = false
     if (tg) tg.BackButton.show()
-    await video.play().catch(() => {})
 
-    return new Promise((resolve) => {
+    // Back, × and the shutter work from the moment the camera shows, also while the picture starts.
+    const shot = new Promise((resolve) => {
         const stop = (result) => {
             stream.getTracks().forEach((tr) => tr.stop())
             video.srcObject = null
@@ -1370,6 +1391,8 @@ async function takePhoto() {
             canvas.toBlob((blob) => stop(blob), "image/jpeg", 0.85)
         }
     })
+    video.play().catch(() => {})
+    return shot
 }
 
 // The in-app camera did not start. The first tap is used up by then, so the phone's own camera
@@ -1448,7 +1471,8 @@ function renderCheckInForm() {
         btn.disabled = true
         btn.textContent = t("saving")
         // A fresh fix from the running GPS watch is used at once (waiting for a new one can take long).
-        const pos = state.myPos && Date.now() - (state.myPosAt || 0) < 60000 ? state.myPos : await getPositionOnce()
+        // Otherwise ask again, through Telegram's location service where the browser's is blocked.
+        const pos = await freshPosition()
 
         // Visit proof: warn before saving a check-in made away from the shop or without GPS.
         const d = pos ? distanceM(pos.lat, pos.lng, shop.latitude, shop.longitude) : null
@@ -1754,6 +1778,7 @@ function renderContactForm(contact) {
     })
     if (contact) {
         $("deleteContactBtn").addEventListener("click", async () => {
+            if (!(await confirmAsync(t("contact_delete_confirm", { name: contact.name || contact.phone })))) return
             try {
                 await api("DELETE", `/api/shops/${shop.id}/contacts/${contact.id}`)
                 await loadShops()
@@ -1813,12 +1838,14 @@ async function submitAddForm(event, force = false) {
     if (event) event.preventDefault()
     const f = $("addForm")
     const btn = f.querySelector("button[type=submit]")
-    const pos = state.addPos || state.myPos || (await getPositionOnce())
-    if (!pos) return toast(t("err_location"), true)
-
+    if (btn.disabled) return // already saving: a second tap must not add the shop twice
     btn.disabled = true
     btn.textContent = t("saving")
     try {
+        // The place picked on the map, or where the agent stands now (not an old GPS fix).
+        const pos = state.addPos || (await freshPosition())
+        if (!pos) return toast(t("err_location"), true)
+
         const photoId = await uploadPhoto(state.addPhoto)
         const res = await api("POST", "/api/shops", {
             name: f.name.value,
@@ -2033,6 +2060,11 @@ function bindEvents() {
         showView("shops")
     })
     $("mapPill").addEventListener("click", () => showView("today"))
+    // Inside Telegram a plain new-tab link can do nothing (iPhone): open it the way Telegram asks.
+    $("fullRouteBtn").addEventListener("click", (e) => {
+        e.preventDefault()
+        openLink(e.currentTarget.href)
+    })
     $("addLocateBtn").addEventListener("click", async () => {
         state.addPos = null
         if (!(await locateOnce())) toast(t("err_location"), true)

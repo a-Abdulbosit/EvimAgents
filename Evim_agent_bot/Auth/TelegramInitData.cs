@@ -43,12 +43,19 @@ public static class TelegramInitData
         if (DateTimeOffset.UtcNow - DateTimeOffset.FromUnixTimeSeconds(authDate) > maxAge) return null;
 
         if (!fields.TryGetValue("user", out var userJson)) return null;
-        using var doc = JsonDocument.Parse(userJson.ToString());
-        var u = doc.RootElement;
-        return new TelegramUser(
-            u.GetProperty("id").GetInt64(),
-            u.TryGetProperty("first_name", out var fn) ? fn.GetString() ?? "" : "",
-            u.TryGetProperty("last_name", out var ln) ? ln.GetString() : null,
-            u.TryGetProperty("username", out var un) ? un.GetString() : null);
+        try
+        {
+            using var doc = JsonDocument.Parse(userJson.ToString());
+            var u = doc.RootElement;
+            return new TelegramUser(
+                u.GetProperty("id").GetInt64(),
+                u.TryGetProperty("first_name", out var fn) ? fn.GetString() ?? "" : "",
+                u.TryGetProperty("last_name", out var ln) ? ln.GetString() : null,
+                u.TryGetProperty("username", out var un) ? un.GetString() : null);
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            return null; // signed but not the shape we expect: refuse instead of failing with a server error
+        }
     }
 }

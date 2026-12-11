@@ -317,7 +317,11 @@ public sealed class TelegramBotHandler : BackgroundService
                 break;
 
             case Step.Photo:
-                if (msg.Photo is not { Length: > 0 } && !BotText.SkipWords.Contains(text))
+                // A picture sent "as a file" (iPhones often do) comes as a document, not a photo.
+                var imageFile = msg.Photo is { Length: > 0 } photoSizes ? photoSizes[^1].FileId
+                    : msg.Document is { MimeType: "image/jpeg" or "image/png" or "image/webp" } doc && doc.FileSize is null or <= 8 * 1024 * 1024 ? doc.FileId
+                    : null;
+                if (imageFile is null && !BotText.SkipWords.Contains(text))
                 {
                     await _bot.SendMessage(chatId, BotText.Get("ask_photo", lang), cancellationToken: ct);
                     return;
@@ -325,11 +329,11 @@ public sealed class TelegramBotHandler : BackgroundService
                 // An album sends several photos at once and the webhook handles them in parallel:
                 // only the first one takes the draft, so the shop is saved once.
                 if (!_drafts.TryRemove(new KeyValuePair<long, Draft>(userId, draft))) return;
-                if (msg.Photo is { Length: > 0 } photos)
+                if (imageFile is not null)
                 {
                     try
                     {
-                        var file = await _bot.GetFile(photos[^1].FileId, ct);
+                        var file = await _bot.GetFile(imageFile, ct);
                         using var ms = new MemoryStream();
                         await _bot.DownloadFile(file.FilePath!, ms, ct);
                         draft.Shop = draft.Shop with { PhotoId = await _repo.SavePhotoAsync(ms.ToArray(), ct) };
