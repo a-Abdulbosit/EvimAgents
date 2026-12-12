@@ -519,6 +519,9 @@ textarea { resize: none; min-height: 84px; overflow-y: auto; }
 .camera video[hidden], .camera-shot[hidden] { display: none; }
 .camera-fallback { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px; text-align: center; color: #fff; }
 .camera-fallback[hidden] { display: none; }
+.camera-status { position: absolute; left: 0; right: 0; top: 40%; margin: 0; text-align: center; color: #fff; font-size: 17px; pointer-events: none; }
+.camera-status[hidden] { display: none; }
+.camera-shot:disabled { opacity: .35; }
 .camera-fallback p { margin: 0; max-width: 340px; line-height: 1.45; }
 .zones-hint { margin: -4px 0 10px; }
 h2.spaced { margin-top: 22px; }

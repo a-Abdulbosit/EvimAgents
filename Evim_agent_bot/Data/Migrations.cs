@@ -161,6 +161,19 @@ public static class Migrations
             UPDATE visits SET received_at = visited_at
             WHERE received_at = (SELECT applied_at FROM schema_migrations WHERE version = 8)
               AND client_id IS NULL;"),
+
+        // What happened on the phone during the photo step (camera opened, picture returned, upload...).
+        // Failures there never reach the server otherwise, so they could not be seen in any log.
+        (10, "client events", @"
+            CREATE TABLE client_events (
+                id         BIGSERIAL PRIMARY KEY,
+                at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+                agent_id   BIGINT      NULL,
+                session    TEXT        NOT NULL DEFAULT '',
+                kind       TEXT        NOT NULL,
+                detail     TEXT        NULL,
+                user_agent TEXT        NULL);
+            CREATE INDEX client_events_at ON client_events (at);"),
     };
 
     public static async Task RunAsync(NpgsqlDataSource db, ILogger log, CancellationToken ct = default)
