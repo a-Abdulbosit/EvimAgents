@@ -1286,20 +1286,77 @@ function renderShopSheet() {
 // the "camera" hint opens the real camera. So iPhones always use the file field.
 
 let cameraCancel = null
+let cameraStarting = false // a tap is already opening the camera: further taps are ignored
 
 const isIOS = (tg && tg.platform === "ios") ||
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
 
+// ---------------------------------------------------------------- photo-step log
+// Failures in the photo step happen on the phone and never reach the server by themselves.
+// Each step is reported (no picture content), so a manager can see what happened on a real phone.
+const photoLogBuffer = []
+let photoLogSession = ""
+let photoLogTimer = null
+
+function photoLog(kind, detail) {
+    if (!photoLogSession) photoLogSession = uuid().slice(0, 8)
+    photoLogBuffer.push({ kind, detail: detail == null ? null : String(detail), at: new Date().toISOString(), session: photoLogSession })
+    if (photoLogBuffer.length > 200) photoLogBuffer.splice(0, photoLogBuffer.length - 200)
+    clearTimeout(photoLogTimer)
+    photoLogTimer = setTimeout(flushPhotoLog, 1500)
+}
+
+async function flushPhotoLog() {
+    if (!photoLogBuffer.length || !state.me) return
+    const events = photoLogBuffer.splice(0, 50)
+    try {
+        const res = await fetch("/api/client-log", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ events }), keepalive: true,
+        })
+        if (!res.ok && res.status >= 500) throw new Error(String(res.status))
+    } catch {
+        photoLogBuffer.unshift(...events) // no internet: send with the next one
+        return
+    }
+    if (photoLogBuffer.length) flushPhotoLog()
+}
+
+const deviceInfo = () => `${tg ? "tg-" + tg.platform + " " + (tg.version || "") : "browser"} ${innerWidth}x${innerHeight}`
+
 // Must run inside the tap that asked for the photo: iPhones ignore a file picker opened later.
+// The field is put into the page while the camera is open: a field that is not in the page can be
+// thrown away by the phone while its camera app is on screen, and then the picture never comes back.
+let pickerInput = null
 function pickFile(capture) {
+    if (pickerInput) pickerInput.remove()
     return new Promise((resolve) => {
         const input = document.createElement("input")
+        pickerInput = input
         input.type = "file"
         input.accept = "image/*"
+        input.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0"
         if (capture) input.setAttribute("capture", "environment")
-        input.addEventListener("change", () => resolve(input.files[0] || null))
-        input.addEventListener("cancel", () => resolve(null))
+        let done = false
+        const finish = (file) => {
+            if (done) return
+            done = true
+            input.remove()
+            if (pickerInput === input) pickerInput = null
+            resolve(file)
+        }
+        input.addEventListener("change", () => {
+            const file = input.files[0] || null
+            photoLog(file ? "picker_file" : "picker_empty", file ? `${file.type || "?"} ${file.size}` : null)
+            finish(file)
+        })
+        input.addEventListener("cancel", () => {
+            photoLog("picker_cancel")
+            finish(null)
+        })
+        document.body.appendChild(input)
+        photoLog("picker_open", deviceInfo())
         input.click()
     })
 }
@@ -1323,52 +1380,155 @@ function cameraErrorText(err) {
     const name = err && err.name
     if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") return t("camera_denied")
     if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError") return t("camera_busy")
+    if (name === "Timeout") return t("camera_slow")
     return t("camera_failed")
 }
 
+const CAMERA_OPEN_TIMEOUT_MS = 10000 // a permission question nobody answers, or a camera that hangs
+const CAMERA_FRAMES_TIMEOUT_MS = 6000 // camera "opened" but shows no picture
+
 async function takePhoto() {
     if (isIOS || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return pickFile(true)
-    let stream
-    try {
-        stream = await openStream()
-    } catch (err) {
-        console.warn("camera", err)
-        return cameraFallback(cameraErrorText(err))
+    // A second tap while the camera opens used to open a second camera that was never closed:
+    // the phone's camera then stayed busy and the next tries failed.
+    if (cameraStarting || cameraCancel) {
+        photoLog("camera_extra_tap")
+        return null
     }
+    cameraStarting = true
+    photoLog("camera_open", deviceInfo())
     const el = $("camera")
     const video = $("cameraVideo")
-    video.srcObject = stream
+    const shot = $("cameraShot")
+    // Show the camera screen at once, so the agent sees the tap worked while the camera starts.
     video.hidden = false
-    $("cameraShot").hidden = false
+    shot.hidden = false
+    shot.disabled = true
     $("cameraFallback").hidden = true
+    $("cameraStatus").textContent = t("camera_starting")
+    $("cameraStatus").hidden = false
     el.hidden = false
     if (tg) tg.BackButton.show()
-    await video.play().catch(() => {})
+
+    let closedWhileStarting = false
+    cameraCancel = () => {
+        closedWhileStarting = true
+        cameraStarting = false
+        cameraCancel = null
+        el.hidden = true
+        if (tg && $("sheet").hidden) tg.BackButton.hide()
+        photoLog("camera_closed_while_starting")
+    }
+    $("cameraClose").onclick = () => cameraCancel && cameraCancel()
+
+    const started = Date.now()
+    const opening = openStream()
+    let stream
+    try {
+        stream = await Promise.race([
+            opening,
+            new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("timeout"), { name: "Timeout" })), CAMERA_OPEN_TIMEOUT_MS)),
+        ])
+    } catch (err) {
+        // A camera that opens after we gave up must be closed again, or it stays busy.
+        opening.then((s) => s.getTracks().forEach((tr) => tr.stop())).catch(() => {})
+        cameraStarting = false
+        photoLog("camera_open_error", `${(err && err.name) || "?"} ${Date.now() - started}ms`)
+        if (closedWhileStarting) return null
+        cameraCancel = null
+        return cameraFallback(cameraErrorText(err))
+    }
+    cameraStarting = false
+    if (closedWhileStarting) {
+        stream.getTracks().forEach((tr) => tr.stop())
+        return null
+    }
+    photoLog("camera_open_ok", `${Date.now() - started}ms`)
+    video.srcObject = stream
+    // Not awaited: with a camera that gives no picture, play() never finishes and the app would hang here.
+    video.play().catch(() => {})
 
     return new Promise((resolve) => {
-        const stop = (result) => {
+        let framesTimer = null
+        const cleanup = () => {
+            clearTimeout(framesTimer)
             stream.getTracks().forEach((tr) => tr.stop())
             video.srcObject = null
+            video.onloadeddata = null
             el.hidden = true
             cameraCancel = null
-            $("cameraShot").onclick = null
+            shot.onclick = null
             $("cameraClose").onclick = null
             if (tg && $("sheet").hidden) tg.BackButton.hide()
+        }
+        const stop = (result) => {
+            cleanup()
             resolve(result)
         }
-        cameraCancel = () => stop(null)
-        $("cameraClose").onclick = () => stop(null)
-        $("cameraShot").onclick = () => {
+        // The shutter works only once the camera shows a picture (a tap before that used to do nothing).
+        const ready = () => video.videoWidth > 0 && video.videoHeight > 0
+        const markReady = () => {
+            if (!ready()) return false
+            shot.disabled = false
+            $("cameraStatus").hidden = true
+            clearTimeout(framesTimer)
+            return true
+        }
+        if (!markReady()) {
+            video.onloadeddata = markReady
+            const poll = setInterval(() => markReady() && clearInterval(poll), 200)
+            framesTimer = setTimeout(() => {
+                clearInterval(poll)
+                if (ready()) return
+                photoLog("camera_no_picture", `${CAMERA_FRAMES_TIMEOUT_MS}ms`)
+                cleanup()
+                // The phone camera button takes over this same request.
+                cameraFallback(t("camera_failed")).then(resolve)
+            }, CAMERA_FRAMES_TIMEOUT_MS)
+        }
+        cameraCancel = () => {
+            photoLog("camera_closed")
+            stop(null)
+        }
+        $("cameraClose").onclick = () => cameraCancel()
+        shot.onclick = () => {
+            if (!ready()) return
             const w = video.videoWidth, h = video.videoHeight
-            if (!w || !h) return
             const scale = Math.min(1, 1600 / Math.max(w, h))
             const canvas = document.createElement("canvas")
             canvas.width = Math.round(w * scale)
             canvas.height = Math.round(h * scale)
             canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height)
             haptic("success")
-            canvas.toBlob((blob) => stop(blob), "image/jpeg", 0.85)
+            shot.disabled = true
+            canvasToJpeg(canvas, 0.85).then((blob) => {
+                photoLog("camera_shot", `${canvas.width}x${canvas.height} ${blob.size}`)
+                stop(blob)
+            }, () => {
+                photoLog("camera_encode_failed", `${canvas.width}x${canvas.height}`)
+                stop(null)
+                toast(t("photo_failed"), true)
+            })
         }
+    })
+}
+
+// canvas.toBlob gives null when the phone is short of memory: try the other way once before giving up.
+function canvasToJpeg(canvas, quality) {
+    return new Promise((resolve, reject) => {
+        canvas.toBlob((blob) => {
+            if (blob && blob.size) return resolve(blob)
+            try {
+                const url = canvas.toDataURL("image/jpeg", quality)
+                const bin = atob(url.split(",")[1] || "")
+                if (bin.length < 100) return reject(new Error("empty"))
+                const bytes = new Uint8Array(bin.length)
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+                resolve(new Blob([bytes], { type: "image/jpeg" }))
+            } catch (err) {
+                reject(err)
+            }
+        }, "image/jpeg", quality)
     })
 }
 
@@ -1378,6 +1538,7 @@ function cameraFallback(message) {
     const el = $("camera")
     $("cameraVideo").hidden = true
     $("cameraShot").hidden = true
+    $("cameraStatus").hidden = true
     $("cameraFallbackText").textContent = message
     $("cameraFallback").hidden = false
     el.hidden = false
@@ -1408,11 +1569,20 @@ async function startCheckIn() {
         state.visitPhoto = null
         return renderCheckInForm()
     }
+    photoLog("checkin_tap", shop && shop.shop ? `shop ${shop.shop.id}` : null)
     let photo = await takePhoto()
-    if (!photo || currentShop !== shop) return
+    if (!photo) return
+    if (currentShop !== shop) return photoLog("photo_dropped", "another shop was opened")
     // A picture from the phone's own camera app (iPhone: 4000 px, several MB) is shrunk like the in-app camera's.
-    if (photo instanceof File) photo = await resizeImage(photo, 1600).catch(() => photo)
-    if (currentShop !== shop) return
+    if (photo instanceof File) {
+        const original = photo
+        photo = await resizeImage(photo, 1600).catch((err) => {
+            photoLog("resize_failed", `${original.type || "?"} ${original.size} ${(err && err.type) || err || ""}`)
+            return original
+        })
+        photoLog("photo_ready", `${photo.size}`)
+    }
+    if (currentShop !== shop) return photoLog("photo_dropped", "another shop was opened")
     state.visitPhoto = photo
     renderCheckInForm()
 }
@@ -1488,6 +1658,7 @@ function renderCheckInForm() {
         }
         try {
             await sendVisit(item)
+            if (item.photo) photoLog("visit_saved", `shop ${shop.id}`)
             haptic()
             state.visitPhoto = null
             toast(t("check_in_saved"))
@@ -1511,6 +1682,7 @@ function renderCheckInForm() {
                 if (state.view === "today") renderToday()
                 return
             }
+            if (item.photo) photoLog("visit_error", `${e.status} ${(e.data && e.data.error) || ""}`)
             btn.disabled = false
             btn.textContent = t("save")
             toast(e.message, true)
@@ -1562,7 +1734,14 @@ async function sendVisit(item) {
     if (!photoId && blob) {
         const fd = new FormData()
         fd.append("file", blob, "photo.jpg")
-        photoId = (await api("POST", "/api/photos", fd, 45000)).id
+        const started = Date.now()
+        try {
+            photoId = (await api("POST", "/api/photos", fd, 45000)).id
+        } catch (e) {
+            photoLog("upload_error", `${e.status} ${blob.size} ${Date.now() - started}ms ${item.queued ? "queued" : ""}`)
+            throw e
+        }
+        photoLog("upload_ok", `${blob.size} ${Date.now() - started}ms ${item.queued ? "queued" : ""}`)
         item.photoId = photoId // a retry does not upload the photo again
     }
     // Only a queued check-in sends its time; a check-in sent right away is timed by the server.

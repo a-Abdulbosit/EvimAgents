@@ -522,6 +522,53 @@ public sealed class Repository
         return await cmd.ExecuteScalarAsync(ct) as byte[];
     }
 
+    // ---------------------------------------------------------------- photo-step events from phones
+
+    public async Task AddClientEventsAsync(long? agentId, string? userAgent, IReadOnlyList<ClientEvent> events, CancellationToken ct = default)
+    {
+        await using var batch = _db.CreateBatch();
+        foreach (var e in events)
+        {
+            var cmd = new NpgsqlBatchCommand(
+                "INSERT INTO client_events (at, agent_id, session, kind, detail, user_agent) VALUES (@at, @agent, @session, @kind, @detail, @ua)");
+            cmd.Parameters.AddWithValue("at", e.At);
+            cmd.Parameters.AddWithValue("agent", Db(agentId));
+            cmd.Parameters.AddWithValue("session", e.Session);
+            cmd.Parameters.AddWithValue("kind", e.Kind);
+            cmd.Parameters.AddWithValue("detail", Db(e.Detail));
+            cmd.Parameters.AddWithValue("ua", Db(userAgent));
+            batch.BatchCommands.Add(cmd);
+        }
+        // Keep 60 days.
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("DELETE FROM client_events WHERE at < now() - interval '60 days'"));
+        await batch.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<List<object>> ListClientEventsAsync(long? agentId, int limit, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand(@"
+            SELECT e.at, e.agent_id, COALESCE(a.name, ''), e.session, e.kind, e.detail, e.user_agent
+            FROM client_events e LEFT JOIN agents a ON a.telegram_id = e.agent_id
+            WHERE @agent::bigint IS NULL OR e.agent_id = @agent
+            ORDER BY e.at DESC, e.id DESC LIMIT @limit");
+        cmd.Parameters.Add(new NpgsqlParameter("agent", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = Db(agentId) });
+        cmd.Parameters.AddWithValue("limit", limit);
+        var list = new List<object>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+            list.Add(new
+            {
+                at = r.GetDateTime(0),
+                agentId = r.IsDBNull(1) ? (long?)null : r.GetInt64(1),
+                agentName = r.GetString(2),
+                session = r.GetString(3),
+                kind = r.GetString(4),
+                detail = r.IsDBNull(5) ? null : r.GetString(5),
+                userAgent = r.IsDBNull(6) ? null : r.GetString(6),
+            });
+        return list;
+    }
+
     // ---------------------------------------------------------------- day zones
 
     public async Task<List<Zone>> ListZonesAsync(CancellationToken ct = default)

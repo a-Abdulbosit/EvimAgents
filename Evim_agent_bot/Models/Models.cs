@@ -121,3 +121,10 @@ public sealed record Zone(long Id, string Name, int? Weekday, double[][] Polygon
 public sealed record SaveZoneRequest(string? Name, int? Weekday, double[][]? Polygon);
 
 public sealed record PreviousLocation(double Latitude, double Longitude, DateTime ChangedAt, string Source);
+
+/// <summary>One step of the photo flow on the phone, e.g. "camera_open_error" with "NotReadableError".</summary>
+public sealed record ClientEvent(DateTime At, string Session, string Kind, string? Detail);
+
+public sealed record ClientEventInput(string? Kind, string? Detail, DateTimeOffset? At, string? Session);
+
+public sealed record ClientLogRequest(List<ClientEventInput>? Events);

@@ -350,6 +350,28 @@ api.MapPost("/photos", async (IFormFile file, Repository repo, HttpContext http)
     return Results.Ok(new { id, url = $"/photos/{id}" });
 }).DisableAntiforgery();
 
+// The phone reports each step of the photo flow, so a failure on the phone shows up somewhere.
+api.MapPost("/client-log", async (ClientLogRequest req, ClaimsPrincipal user, Repository repo, HttpContext http, ILogger<Program> log) =>
+{
+    var now = DateTime.UtcNow;
+    var events = (req.Events ?? new())
+        .Where(e => e.Kind is { Length: > 0 and <= 40 })
+        .Take(50)
+        .Select(e => new ClientEvent(
+            // A phone clock can be wrong: keep its time only when it is within a day of the server's.
+            e.At is { } at && Math.Abs((at.UtcDateTime - now).TotalHours) < 24 ? at.UtcDateTime : now,
+            e.Session is { Length: > 0 } s ? s[..Math.Min(s.Length, 40)] : "",
+            e.Kind!,
+            e.Detail is { Length: > 0 } d ? d[..Math.Min(d.Length, 500)] : null))
+        .ToList();
+    if (events.Count == 0) return Results.Ok();
+    var ua = http.Request.Headers.UserAgent.ToString();
+    await repo.AddClientEventsAsync(AgentId(user), ua.Length > 300 ? ua[..300] : ua, events, http.RequestAborted);
+    foreach (var e in events)
+        log.LogInformation("photo-step agent={Agent} session={Session} {Kind} {Detail}", AgentId(user), e.Session, e.Kind, e.Detail);
+    return Results.Ok();
+});
+
 app.MapGet("/photos/{id:guid}", async (Guid id, Repository repo, HttpContext http) =>
 {
     var bytes = await repo.GetPhotoAsync(id, http.RequestAborted);
@@ -375,6 +397,9 @@ admin.MapPost("/agents", async (SaveAgentRequest req, Repository repo, AccessSer
     access.Forget(req.TelegramId);
     return Results.Ok();
 });
+
+admin.MapGet("/client-log", async (long? agent, int? limit, Repository repo, HttpContext http) =>
+    Results.Ok(await repo.ListClientEventsAsync(agent, Math.Clamp(limit ?? 300, 1, 2000), http.RequestAborted)));
 
 admin.MapGet("/stats", async (Repository repo, HttpContext http) =>
     Results.Ok(new { today = Repository.TodayInTashkent, agents = await repo.GetAgentStatsAsync(http.RequestAborted) }));
