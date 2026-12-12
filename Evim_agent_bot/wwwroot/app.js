@@ -1228,7 +1228,7 @@ function renderShopSheet() {
         ${shop.address || dist != null ? `<div class="meta">${IC.pin}<span>${[shop.address, dist != null ? formatDistance(dist) : ""].filter(Boolean).map(esc).join(" · ")}</span></div>` : ""}
 
         <div class="actions">
-            <button class="btn primary big" data-action="checkin">${IC.camera}${esc(t("check_in"))}</button>
+            <button class="btn primary big" data-action="checkin">${visitPhotoOn() ? IC.camera : IC.check}${esc(t("check_in"))}</button>
             <button class="btn big" data-action="route">${IC.route}${esc(t("route"))}</button>
         </div>
         <button class="btn block" data-action="show-on-map">${IC.pin}${esc(t("show_on_map"))}</button>
@@ -1398,9 +1398,16 @@ function cameraFallback(message) {
     })
 }
 
+// The visit photo is off unless the server turns it on (VISIT_PHOTO=true): then a tap goes straight to the form.
+const visitPhotoOn = () => !!(state.me && state.me.visitPhotoRequired)
+
 // Step 1 of a visit: take the photo on the spot.
 async function startCheckIn() {
     const shop = currentShop
+    if (!visitPhotoOn()) {
+        state.visitPhoto = null
+        return renderCheckInForm()
+    }
     let photo = await takePhoto()
     if (!photo || currentShop !== shop) return
     // A picture from the phone's own camera app (iPhone: 4000 px, several MB) is shrunk like the in-app camera's.
@@ -1413,17 +1420,18 @@ async function startCheckIn() {
 // Step 2: photo is there; pick the result, add a comment, save.
 function renderCheckInForm() {
     const shop = currentShop.shop
-    const previewUrl = URL.createObjectURL(state.visitPhoto)
+    const previewUrl = state.visitPhoto ? URL.createObjectURL(state.visitPhoto) : null
     const nextDefault = addDays(state.today, shop.visitEveryDays)
     const outcomes = ["visited", "order", "no_one", "closed", "refused"]
     openSheet(`
         <h2>${esc(shop.name)}</h2>
         <form class="form" id="checkInForm">
+            ${previewUrl ? `
             <span class="label">${esc(t("visit_photo"))}</span>
             <div class="visit-shot">
                 <img src="${previewUrl}" alt="">
                 <button type="button" class="btn small" id="retakeBtn">${IC.camera}${esc(t("retake"))}</button>
-            </div>
+            </div>` : ""}
             <span class="label">${esc(t("outcome"))}</span>
             <div class="chips wrap">
                 ${outcomes.map((o, i) => `
@@ -1435,11 +1443,13 @@ function renderCheckInForm() {
             <button class="btn primary block big" type="submit">${IC.check}${esc(t("save"))}</button>
         </form>`)
     // after openSheet, which runs the previous sheet's closers
-    sheetClosers.add(function freePreview() {
-        sheetClosers.delete(freePreview)
-        URL.revokeObjectURL(previewUrl)
-    })
-    $("retakeBtn").addEventListener("click", startCheckIn)
+    if (previewUrl) {
+        sheetClosers.add(function freePreview() {
+            sheetClosers.delete(freePreview)
+            URL.revokeObjectURL(previewUrl)
+        })
+        $("retakeBtn").addEventListener("click", startCheckIn)
+    }
 
     $("checkInForm").addEventListener("submit", async (event) => {
         event.preventDefault()

@@ -45,6 +45,12 @@ public sealed class AppOptions
     /// <summary>LEGACY_SYNC: "true" copies shops and visits added in the old app (market_locations) every 10 minutes. On by default in preview mode.</summary>
     public bool LegacySync { get; init; }
 
+    /// <summary>
+    /// VISIT_PHOTO: "true" makes agents take a photo for every check-in. Off by default (switched off
+    /// while photo uploads are unreliable): the agent marks the visit without a photo.
+    /// </summary>
+    public bool VisitPhotoRequired { get; init; }
+
     public static AppOptions FromConfiguration(IConfiguration config)
     {
         string? Get(string key) => string.IsNullOrWhiteSpace(config[key]) ? null : config[key]!.Trim();
@@ -67,6 +73,7 @@ public sealed class AppOptions
             ReminderHour = int.TryParse(Get("REMINDER_HOUR"), out var h) && h is >= -1 and <= 23 ? h : 8,
             ReportHour = int.TryParse(Get("REPORT_HOUR"), out var rh) && rh is >= -1 and <= 23 ? rh : 19,
             PreviewOnlyFor = ParseIds(Get("PREVIEW_ONLY_FOR")),
+            VisitPhotoRequired = Get("VISIT_PHOTO") is { } vp && vp.Equals("true", StringComparison.OrdinalIgnoreCase),
             LegacySync = Get("LEGACY_SYNC") is { } sync ? sync.Equals("true", StringComparison.OrdinalIgnoreCase) : ParseIds(Get("PREVIEW_ONLY_FOR")).Count > 0,
         };
     }

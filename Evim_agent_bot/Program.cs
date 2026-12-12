@@ -279,8 +279,9 @@ api.MapPost("/shops/{id:long}/visits", async (long id, CreateVisitRequest req, C
 {
     var outcome = req.Outcome ?? VisitOutcomes.Visited;
     if (!VisitOutcomes.All.Contains(outcome)) return Error("outcome");
-    if (req.PhotoId is not { } photoId) return Error("photo_required"); // proof the agent was really there
-    if (!await repo.PhotoExistsAsync(photoId, http.RequestAborted)) return Error("photo");
+    // Photo proof is switched off unless VISIT_PHOTO=true. A photo that is sent is still checked.
+    if (options.VisitPhotoRequired && req.PhotoId is null) return Error("photo_required"); // proof the agent was really there
+    if (req.PhotoId is { } photoId && !await repo.PhotoExistsAsync(photoId, http.RequestAborted)) return Error("photo");
     if (req.Comment is { Length: > 2000 }) return Error("comment");
     // A check-in saved without internet comes later with its real time: accepted for 3 days.
     // A phone clock running fast must not put a visit in the future.
@@ -427,8 +428,8 @@ static List<ShopSummary> ForViewer(IEnumerable<ShopSummary> shops, ClaimsPrincip
         ? shops.ToList()
         : shops.Select(s => s with { CreatedById = null, CreatedByName = null }).ToList();
 
-static object MeResponse(long? id, string name, string role, string language) =>
-    new { id, name, role, language };
+object MeResponse(long? id, string name, string role, string language) =>
+    new { id, name, role, language, visitPhotoRequired = options.VisitPhotoRequired };
 
 // Fingerprint of the admin password kept in the (encrypted) cookie: a changed password ends old sessions.
 static string PasswordStamp(string password) =>
